@@ -1128,8 +1128,8 @@ impl SceneBackground for DataSceneBackground {
                 } => {
                     let hood_bot = ((rows as f64 * hood_height_y).round() as usize)
                         .clamp(2, ((rows as f64 * 0.22).floor() as usize).max(2));
-                    let left_col = ((cols as f64 * 0.08).round() as usize).clamp(3, cols / 3);
-                    let right_col = ((cols as f64 * 0.92).round() as usize)
+                    let left_col = ((cols as f64 * 0.07).round() as usize).clamp(3, cols / 3);
+                    let right_col = ((cols as f64 * 0.93).round() as usize)
                         .clamp(left_col + 12, cols.saturating_sub(4));
                     let sand_top = ((rows as f64 * wall_bottom_y.unwrap_or(0.78)).round() as usize)
                         .clamp(hood_bot + 8, rows.saturating_sub(3));
@@ -1143,10 +1143,16 @@ impl SceneBackground for DataSceneBackground {
                     let water_line = lerp_rgb(pal.celestial, pal.sky_top, 0.45);
                     let sand_col = pal.ground;
                     let rock_far = pal.accent_far;
+                    let rock_near = lerp_rgb(pal.accent_far, pal.ground, 0.35);
+                    let rock_hi = lerp_rgb(rock_near, pal.celestial, 0.28);
+                    let rock_sh = lerp_rgb(pal.shadow, rock_near, 0.45);
+                    let canopy_fill = lerp_rgb(pal.shadow, frame_col, 0.52);
+                    let outer_wall = lerp_rgb(pal.shadow, dim_frame, 0.38);
+                    let light_shift_x = clamp(-pal.light_dir[0] * 0.35, -0.35, 0.35);
 
                     let span_w = (right_col - left_col) as f64;
-                    let lamp_l = left_col + ((span_w * 0.2).floor() as usize).max(3);
-                    let lamp_r = right_col - ((span_w * 0.2).floor() as usize).max(3);
+                    let lamp_l = left_col + ((span_w * 0.18).floor() as usize).max(3);
+                    let lamp_r = right_col - ((span_w * 0.18).floor() as usize).max(3);
                     let vp_hood_span = (vp_row - hood_bot as i64).max(1) as f64;
                     for r in 0..hood_bot.saturating_sub(1) {
                         let t_hood = (hood_bot.saturating_sub(1) - r) as f64 / vp_hood_span;
@@ -1154,13 +1160,35 @@ impl SceneBackground for DataSceneBackground {
                         let h_r = (right_col as f64 + (right_col as f64 - vp_col) * t_hood).round() as i64;
                         grid.write(h_l, r as i64, '\\', frame_col, 93.5);
                         grid.write(h_r, r as i64, '/', frame_col, 93.5);
-                        let c0 = (h_l + 1).max(0) as usize;
-                        let c1 = h_r.min(cols as i64).max(0) as usize;
-                        for col in c0..c1 {
+                        for col in 0..cols {
+                            let ci = col as i64;
+                            if ci <= h_l || ci >= h_r {
+                                if (col + r * 3) % 7 == 0 {
+                                    grid.write(ci, r as i64, '.', outer_wall, 99.4);
+                                }
+                                continue;
+                            }
                             if r + 2 == hood_bot && col >= lamp_l && col <= lamp_r {
-                                grid.write(col as i64, r as i64, '=', light_bar, 92.5);
-                            } else if col % 4 == 0 {
-                                grid.write(col as i64, r as i64, '-', dim_frame, 95.5);
+                                let led_ch = if col == lamp_l || col == lamp_r {
+                                    ':'
+                                } else if col % 5 == 0 {
+                                    '#'
+                                } else {
+                                    '='
+                                };
+                                grid.write(ci, r as i64, led_ch, light_bar, 92.2);
+                            } else {
+                                let rib_l = (lamp_l as f64 - hood_bot.saturating_sub(1 + r) as f64 * 1.5).round() as i64;
+                                let rib_r = (lamp_r as f64 + hood_bot.saturating_sub(1 + r) as f64 * 1.5).round() as i64;
+                                if r + 2 < hood_bot && (ci == rib_l || ci == rib_r) {
+                                    grid.write(ci, r as i64, if ci == rib_l { '\\' } else { '/' }, dim_frame, 94.0);
+                                } else {
+                                    let ch = sky_wash_glyph(0.2 - (r as f64 / hood_bot.max(1) as f64) * 0.08, col, r);
+                                    if ch != ' ' {
+                                        let h_ch = if ch == '.' || ch == '\'' { '-' } else { ch };
+                                        grid.write(ci, r as i64, h_ch, canopy_fill, 95.2);
+                                    }
+                                }
                             }
                         }
                     }
@@ -1197,91 +1225,161 @@ impl SceneBackground for DataSceneBackground {
                         grid.write(c_r, row as i64, '\\', frame_col, 94.0);
                     }
 
-                    for col in 1..cols.saturating_sub(1) {
-                        let w_off = ((col as f64 * 0.24 + t * 1.8).sin() * 0.58).round() as i64;
-                        let sr = (hood_bot as i64 + w_off).clamp(hood_bot as i64, (rows.saturating_sub(4)) as i64);
-                        let crest_ch = if (col + (t * 2.8).floor() as usize) % 3 == 0 { '~' } else { '-' };
-                        grid.write(col as i64, sr, crest_ch, water_line, 92.5);
-                        if sr + 1 < sand_top as i64 {
-                            let sub_ch = if (col + (t * 2.0).floor() as usize) % 4 == 0 { '~' } else { '.' };
-                            grid.write(col as i64, sr + 1, sub_ch, pal.sky_top, 95.5);
-                        }
-                    }
-
-                    if *rock_silhouette {
-                        for col in (left_col + 2)..right_col.saturating_sub(1) {
-                            let nx = (col - left_col) as f64 / span_w.max(1.0);
-                            let hump = (nx * 5.2 + 0.4).sin() * 1.6 + (nx * 11.3 - 1.1).cos() * 0.8 + 1.8;
-                            let ridge_top = (sand_top.saturating_sub((hump.round() as usize).max(1))).max(hood_bot + 3);
-                            for row in ridge_top..sand_top {
-                                let ch = if row == ridge_top {
-                                    if col % 3 == 0 { '^' } else { '_' }
-                                } else if (row + col) % 2 == 0 {
-                                    '.'
-                                } else {
-                                    ':'
-                                };
-                                grid.write(col as i64, row as i64, ch, rock_far, 96.4);
+                    // Depth-graded underwater atmospheric wash + side glass panels + feathered volumetric god-rays
+                    let water_span_rows = sand_top.saturating_sub(hood_bot).max(1) as f64;
+                    let rc = if *caustic_rays { (*ray_count).max(1) } else { 0 };
+                    let lamp_span = (lamp_r.saturating_sub(lamp_l) as f64).max(6.0);
+                    for row in hood_bot..sand_top {
+                        let ny = (row - hood_bot) as f64 / water_span_rows;
+                        let upper = lerp_rgb(pal.sky_top, pal.sky_mid, clamp(ny * 1.35, 0.0, 1.0));
+                        let water_rgb = lerp_rgb(upper, pal.sky_horizon, clamp((ny - 0.3) * 1.35, 0.0, 1.0));
+                        let side_water = lerp_rgb(pal.shadow, water_rgb, 0.52);
+                        let side_d = clamp(0.18 * (1.0 - ny).powf(0.9) + 0.05, 0.04, 0.22);
+                        let dr = (row - hood_bot) as f64;
+                        for col in 0..cols {
+                            if col == left_col || col == right_col {
+                                continue;
                             }
-                        }
-                    }
-
-                    if *caustic_rays {
-                        let rc = (*ray_count).max(1);
-                        let lamp_span = (lamp_r.saturating_sub(lamp_l) as f64).max(6.0);
-                        let span_r = sand_top.saturating_sub(hood_bot + 2).max(3);
-                        for k in 0..rc {
-                            let base_x = lamp_l as f64
-                                + ((k as f64 + 0.5) / rc as f64) * lamp_span
-                                + (t * 0.45 + k as f64 * 1.3).sin() * 1.4;
-                            for dr in (2..span_r).step_by(2) {
-                                let c = (base_x + dr as f64 * 0.28).round() as i64;
-                                if c <= left_col as i64 || c >= right_col as i64 {
+                            if col < left_col || col > right_col {
+                                let s_ch = sky_wash_glyph(side_d, col, row);
+                                if s_ch != ' ' {
+                                    grid.write(col as i64, row as i64, s_ch, side_water, 99.2);
+                                }
+                                continue;
+                            }
+                            let mut beam_str = 0.0;
+                            for k in 0..rc {
+                                let center = lamp_l as f64
+                                    + ((k as f64 + 0.5) / rc as f64) * lamp_span
+                                    + dr * (0.22 + light_shift_x * 0.4)
+                                    + (t * 0.48 + k as f64 * 1.35).sin() * 1.4;
+                                let half_w = 1.45 + dr * 0.15;
+                                let dist = (col as f64 - center).abs() / half_w;
+                                if dist < 1.0 {
+                                    beam_str += (1.0 - dist) * (1.0 - dist) * (1.0 - ny * 0.52);
+                                }
+                            }
+                            if beam_str > 0.16 && dr >= 1.0 {
+                                let r_col = lerp_rgb(water_rgb, beam_col, clamp(beam_str * 0.72, 0.2, 0.9));
+                                let ch = if beam_str > 0.72 {
+                                    if (row + col) % 3 == 0 { '/' } else { ':' }
+                                } else {
+                                    sky_wash_glyph(clamp(0.18 + beam_str * 0.42, 0.12, 0.58), col, row)
+                                };
+                                if ch != ' ' {
+                                    grid.write(col as i64, row as i64, ch, r_col, 97.2);
                                     continue;
                                 }
-                                let r = (hood_bot + dr) as i64;
-                                grid.write(c, r, if dr % 4 == 0 { '/' } else { ':' }, beam_col, 97.6);
+                            }
+                            let shimmer = (col as f64 * 0.18 + row as f64 * 0.45 - t * 1.2).sin() * 0.035;
+                            let wash_d = clamp(0.24 * (1.0 - ny).powf(0.92) + 0.06 + shimmer, 0.05, 0.3);
+                            let ch = sky_wash_glyph(wash_d, col, row);
+                            if ch != ' ' {
+                                grid.write(col as i64, row as i64, ch, water_rgb, 99.0);
                             }
                         }
                     }
 
+                    // 3-row animated water surface meniscus
+                    for col in 1..cols.saturating_sub(1) {
+                        let w_off = ((col as f64 * 0.24 + t * 1.85).sin() * 0.55).round() as i64;
+                        let sr = (hood_bot as i64 + w_off).clamp(hood_bot as i64, sand_top.saturating_sub(3) as i64);
+                        let sparkle = (col + (t * 3.1).floor() as usize) % 4 == 0;
+                        let crest_ch = if sparkle { '~' } else if col % 2 == 0 { '-' } else { '=' };
+                        grid.write(col as i64, sr, crest_ch, water_line, 92.5);
+                        if sr + 1 < sand_top as i64 {
+                            let sub_col = lerp_rgb(pal.sky_top, light_bar, 0.3);
+                            let sub_ch = if (col + (t * 2.2).floor() as usize) % 3 == 0 { '~' } else { '\'' };
+                            grid.write(col as i64, sr + 1, sub_ch, sub_col, 95.0);
+                        }
+                        if sr + 2 < sand_top as i64 && col > left_col && col < right_col && (col + (t * 1.5).floor() as usize) % 3 == 0 {
+                            grid.write(col as i64, sr + 2, '.', pal.sky_top, 96.2);
+                        }
+                    }
+
+                    // Dual-depth sculpted aquascape hardscape
+                    if *rock_silhouette {
+                        let glass_w = span_w.max(1.0);
+                        for col in (left_col + 1)..right_col {
+                            let nx = (col - left_col) as f64 / glass_w;
+                            let far_h = (nx * 4.8 + 0.5).sin() * 1.6 + (nx * 10.6 - 0.9).cos() * 0.8 + 2.5;
+                            let far_top = (sand_top.saturating_sub((far_h.round() as usize).max(1))).max(hood_bot + 3);
+                            let near_l = (-((nx - 0.2) / 0.16).powi(2)).exp() * 4.4;
+                            let near_r = (-((nx - 0.8) / 0.18).powi(2)).exp() * 4.9;
+                            let slope_sign = if nx < 0.5 { nx - 0.2 } else { nx - 0.8 };
+                            let near_h = near_l + near_r + (nx * 14.0).sin() * 0.5;
+                            let near_top = if near_h > 1.2 {
+                                (sand_top.saturating_sub(near_h.round() as usize)).max(hood_bot + 3)
+                            } else {
+                                sand_top
+                            };
+                            for row in far_top..sand_top {
+                                if row >= near_top {
+                                    let is_crest = row == near_top;
+                                    let lit = slope_sign * pal.light_dir[0] < 0.0 || row <= near_top + 1;
+                                    let rc = if lit { rock_hi } else { rock_sh };
+                                    let ch = if is_crest {
+                                        if col % 3 == 0 { '^' } else { '_' }
+                                    } else if lit {
+                                        if (row + col) % 2 == 0 { ';' } else { ':' }
+                                    } else if (row + col) % 2 == 0 {
+                                        ','
+                                    } else {
+                                        '.'
+                                    };
+                                    grid.write(col as i64, row as i64, ch, rc, 95.6);
+                                } else {
+                                    let ch = if row == far_top {
+                                        if col % 3 == 0 { '^' } else { '~' }
+                                    } else if (row + col) % 2 == 0 {
+                                        '.'
+                                    } else {
+                                        ':'
+                                    };
+                                    grid.write(col as i64, row as i64, ch, rock_far, 96.5);
+                                }
+                            }
+                        }
+                    }
+
+                    // Organic 1-point perspective rippled sand bed + shimmering caustic light web
+                    let bed_rows = (rows.saturating_sub(sand_top)).max(1) as f64;
                     for row in (sand_top + 1)..rows {
                         let dy = (row - sand_top) as f64;
+                        let fy = dy / bed_rows;
                         let persp_expand = 1.0 + dy / ((sand_top as i64 - vp_row).max(2) as f64);
                         let edge_l = (left_col as f64 + (left_col as f64 - vp_col) * (dy / vp_bot_span)).round() as i64;
                         let edge_r = (right_col as f64 + (right_col as f64 - vp_col) * (dy / vp_bot_span)).round() as i64;
                         let c_start = (edge_l + 1).max(0) as usize;
                         let c_end = edge_r.min(cols as i64).max(0) as usize;
                         let unit = ((span_w * 0.5 * persp_expand) / 3.0).max(6.0);
+                        let bed_col = lerp_rgb(lerp_rgb(pal.shadow, sand_col, 0.42), sand_col, clamp(fy * 1.15, 0.0, 1.0));
                         for col in c_start..c_end {
                             let u = (col as f64 - vp_col) / unit;
-                            let caustic = (col as f64 * 0.34 + row as f64 * 0.68 - t * 1.4).sin()
-                                + (col as f64 * 0.21 - row as f64 * 0.5 + t * 1.1).cos();
-                            if *caustic_bed && caustic > 1.25 {
-                                grid.write(col as i64, row as i64, if caustic > 1.55 { ':' } else { '\'' }, beam_col, 95.8);
-                            } else if (u - u.round()).abs() < 0.055 && row > sand_top + 1 {
-                                let dch = if (col as f64) < vp_col - 2.0 {
-                                    '/'
-                                } else if (col as f64) > vp_col + 2.0 {
-                                    '\\'
-                                } else {
-                                    '|'
-                                };
-                                grid.write(col as i64, row as i64, dch, dim_frame, 97.4);
-                            } else if hash_cell(col + 13, row * 3) > 0.89 && dy >= 2.0 {
-                                let pch = if hash_cell(col, row) > 0.96 { 'o' } else { '.' };
-                                grid.write(col as i64, row as i64, pch, sand_col, 96.8);
-                            } else if (col + row * 2) % 6 == 0 {
-                                let rch = if (col + row) % 4 == 0 { '~' } else { ',' };
-                                grid.write(col as i64, row as i64, rch, sand_col, 97.8);
+                            let caustic = (col as f64 * 0.26 + row as f64 * 0.62 - t * 1.5).sin()
+                                + (col as f64 * 0.17 - row as f64 * 0.46 + t * 1.15).cos();
+                            if *caustic_bed && caustic > 1.05 {
+                                let cc = lerp_rgb(beam_col, pal.celestial, clamp((caustic - 1.05) * 0.9, 0.0, 1.0));
+                                let ch = if caustic > 1.52 { ':' } else if caustic > 1.28 { '\'' } else { '.' };
+                                grid.write(col as i64, row as i64, ch, cc, 95.8);
+                            } else {
+                                let ripple = (u * 3.6 + dy * 0.95).sin();
+                                let h = hash_cell(col + 13, row * 3);
+                                if ripple > 0.72 {
+                                    grid.write(col as i64, row as i64, if (col + dy as usize) % 3 == 0 { '~' } else { '-' }, bed_col, 96.8);
+                                } else if h > 0.88 && dy >= 2.0 {
+                                    grid.write(col as i64, row as i64, if h > 0.96 { 'o' } else { ',' }, bed_col, 97.2);
+                                } else if (col + row * 2) % 3 == 0 {
+                                    grid.write(col as i64, row as i64, '.', bed_col, 98.0);
+                                }
                             }
                         }
                     }
 
                     if *glass_sheen {
                         for k in 0..4 {
-                            grid.write((left_col + 3 + k) as i64, (hood_bot + 3 + k) as i64, '/', pal.celestial, 97.2);
-                            grid.write((right_col.saturating_sub(3 + k)) as i64, (hood_bot + 4 + k) as i64, '/', pal.celestial, 97.2);
+                            grid.write((left_col + 3 + k) as i64, (hood_bot + 3 + k) as i64, '/', pal.celestial, 97.0);
+                            grid.write((right_col.saturating_sub(3 + k)) as i64, (hood_bot + 4 + k) as i64, '/', pal.celestial, 97.0);
                         }
                     }
                 }
@@ -1378,6 +1476,13 @@ impl SceneBackground for DataSceneBackground {
                         } else {
                             st.depth.unwrap_or(91.0)
                         };
+                        let strand_col = if st.foreground {
+                            lerp_rgb(col_rgb, pal.celestial, 0.14)
+                        } else if st.z.is_some_and(|zv| zv < 0.4) {
+                            lerp_rgb(col_rgb, pal.sky_mid, 0.34)
+                        } else {
+                            col_rgb
+                        };
                         for dr in 0..h_rows {
                             let row = bot_row as i64 - dr as i64;
                             if row < 1 {
@@ -1386,8 +1491,15 @@ impl SceneBackground for DataSceneBackground {
                             let phase = st.phase.unwrap_or(i as f64 * 1.1);
                             let sway = (dr as f64 * 0.52 - t * st.sway_freq + phase).sin();
                             let off = (sway * st.sway_amp * (dr as f64 / h_rows as f64)).round() as i64;
-                            let ch = if sway >= 0.0 { st.glyphs[1] } else { st.glyphs[0] };
-                            grid.write(base_col + off, row, ch, col_rgb, strand_depth);
+                            let is_leaf = dr > 1 && dr + 1 < h_rows && (dr + i) % 3 == 0 && st.glyphs[0] == '(';
+                            let ch = if is_leaf {
+                                if sway >= 0.0 { '}' } else { '{' }
+                            } else if sway >= 0.0 {
+                                st.glyphs[1]
+                            } else {
+                                st.glyphs[0]
+                            };
+                            grid.write(base_col + off, row, ch, strand_col, strand_depth);
                         }
                     }
                 }
@@ -1489,18 +1601,21 @@ impl SceneBackground for DataSceneBackground {
                     let ceil_row = ((rows as f64 * 0.09).round() as usize)
                         .min(wall_bot.saturating_sub(5))
                         .max(1);
-                    let left_col = ((cols as f64 * 0.09).round() as usize).max(4);
-                    let right_col = ((cols as f64 * 0.91).round() as usize).min(cols.saturating_sub(5));
+                    let left_col = ((cols as f64 * 0.08).round() as usize).max(4);
+                    let right_col = ((cols as f64 * 0.92).round() as usize).min(cols.saturating_sub(5));
                     let vp_col = cols as f64 * 0.5;
                     let vp_row = (((ceil_row + wall_bot) as f64 * 0.52).round() as usize).max(ceil_row + 1);
-                    let sun_beam_col = lerp_rgb(floor_rgb, pal.mote, if theme == "night" { 0.34 } else { 0.48 });
-                    let shoji_paper = lerp_rgb(
-                        pal.mono_mid,
-                        pal.mote,
-                        if theme == "sunset" || theme == "night" { 0.42 } else { 0.16 },
-                    );
+                    let warm_theme = theme == "sunset" || theme == "night";
+                    let sun_beam_col = lerp_rgb(floor_rgb, pal.mote, if theme == "night" { 0.42 } else { 0.58 });
+                    let shoji_paper = lerp_rgb(pal.mono_mid, pal.mote, if warm_theme { 0.48 } else { 0.24 });
+                    let wall_base = lerp_rgb(pal.shadow, frame_col, if pal.is_dark { 0.55 } else { 0.72 });
+                    let wall_lit = lerp_rgb(wall_base, pal.mote, if warm_theme { 0.34 } else { 0.26 });
+                    let ceil_wood = lerp_rgb(pal.shadow, frame_col, 0.65);
+                    let tatami_dark = lerp_rgb(pal.shadow, floor_rgb, if pal.is_dark { 0.68 } else { 0.84 });
+                    let tatami_light = lerp_rgb(floor_rgb, pal.mote, 0.16);
+                    let toko_wash = lerp_rgb(pal.shadow, wall_base, 0.62);
 
-                    // 1. Ceiling (saobuchi ribs & top lintel)
+                    // 1. Ceiling (warm perspective wood plank wash, saobuchi ribs & top nageshi lintel)
                     let vp_ceil_span = (vp_row.saturating_sub(ceil_row)).max(1) as f64;
                     for r in 0..ceil_row {
                         let t_ceil = (ceil_row - r) as f64 / vp_ceil_span;
@@ -1508,6 +1623,15 @@ impl SceneBackground for DataSceneBackground {
                         let c_edge_r = (right_col as f64 + (right_col as f64 - vp_col) * t_ceil).round() as i64;
                         grid.write(c_edge_l, r as i64, '\\', trim_col, 94.0);
                         grid.write(c_edge_r, r as i64, '/', trim_col, 94.0);
+                        let c_dens = 0.28 - (r as f64 / ceil_row.max(1) as f64) * 0.1;
+                        let col_s = (c_edge_l + 1).max(0) as usize;
+                        let col_e = c_edge_r.min(cols as i64).max(0) as usize;
+                        for col in col_s..col_e {
+                            let ch = sky_wash_glyph(c_dens, col, r);
+                            if ch != ' ' {
+                                grid.write(col as i64, r as i64, ch, ceil_wood, 98.5);
+                            }
+                        }
                         for rib_frac in [0.28_f64, 0.5, 0.72] {
                             let bx = left_col as f64 + (right_col.saturating_sub(left_col) as f64) * rib_frac;
                             let rx = (bx + (bx - vp_col) * t_ceil).round() as i64;
@@ -1518,49 +1642,15 @@ impl SceneBackground for DataSceneBackground {
                             } else {
                                 '|'
                             };
-                            grid.write(rx, r as i64, sym, frame_col, 96.0);
+                            grid.write(rx, r as i64, sym, trim_col, 95.5);
                         }
                     }
                     for col in left_col..=right_col.min(cols.saturating_sub(1)) {
                         let ch = if col == left_col || col == right_col { '+' } else { '=' };
-                        grid.write(col as i64, ceil_row as i64, ch, trim_col, 94.0);
+                        grid.write(col as i64, ceil_row as i64, ch, trim_col, 93.8);
                     }
 
-                    // 2. Corner posts & textured earthen plaster wall (jurakukabe)
-                    for row in (ceil_row + 1)..wall_bot {
-                        grid.write(left_col as i64, row as i64, '|', trim_col, 93.5);
-                        grid.write(right_col as i64, row as i64, '|', trim_col, 93.5);
-                        for col in (left_col + 1)..right_col {
-                            if (col + row * 3) % 5 == 0 && hash_cell(col, row) > 0.78 {
-                                grid.write(
-                                    col as i64,
-                                    row as i64,
-                                    if (col + row) % 2 == 0 { '.' } else { ',' },
-                                    frame_col,
-                                    98.8,
-                                );
-                            }
-                        }
-                    }
-
-                    // Side wall wainscoting lines from corners toward viewer
-                    let wain_row = ceil_row + ((wall_bot.saturating_sub(ceil_row) as f64) * 0.4).round() as usize;
-                    if wain_row > ceil_row && wain_row < wall_bot {
-                        for col in 0..left_col {
-                            grid.write(col as i64, wain_row as i64, '-', frame_col, 95.5);
-                        }
-                        for col in (right_col + 1)..cols {
-                            grid.write(col as i64, wain_row as i64, '-', frame_col, 95.5);
-                        }
-                    }
-
-                    // Floor edge perspective boundaries & baseboard (shikii)
-                    for col in left_col..=right_col.min(cols.saturating_sub(1)) {
-                        let ch = if col == left_col || col == right_col { '+' } else { '=' };
-                        grid.write(col as i64, wall_bot as i64, ch, trim_col, 94.0);
-                    }
-
-                    // 3. Shoji yukimi window with outer sliding paper screens & live central garden view
+                    // 2. Corner hashira posts & ambient-lit juraku plaster wall + side dado walls
                     let mut win_c0 = ((window.as_ref().map(|w| w.x0).unwrap_or(0.34) * cols as f64).floor() as usize)
                         .max(left_col + 3);
                     let mut win_c1 = ((window.as_ref().map(|w| w.x1).unwrap_or(0.86) * cols as f64).ceil() as usize)
@@ -1569,16 +1659,81 @@ impl SceneBackground for DataSceneBackground {
                         win_c0 = ((cols as f64 * 0.25).floor() as usize).max(left_col + 2);
                         win_c1 = ((cols as f64 * 0.85).ceil() as usize).min(right_col.saturating_sub(2));
                     }
+                    let win_mid_c = (win_c0 + win_c1) as f64 * 0.5;
+                    let wain_row = ceil_row + ((wall_bot.saturating_sub(ceil_row) as f64) * 0.42).round() as usize;
+                    for row in (ceil_row + 1)..wall_bot {
+                        grid.write(left_col as i64, row as i64, '|', trim_col, 93.5);
+                        grid.write(right_col as i64, row as i64, '|', trim_col, 93.5);
+                        let y_frac = (row - ceil_row) as f64 / wall_bot.saturating_sub(ceil_row).max(1) as f64;
+                        for col in (left_col + 1)..right_col {
+                            let dist_win = (col as f64 - win_mid_c).abs() / (cols as f64 * 0.5).max(1.0);
+                            let mut warmth = clamp(1.0 - dist_win * 1.15, 0.0, 1.0) * (0.45 + 0.3 * y_frac);
+                            if warm_theme {
+                                let dl = ((col as f64 / cols as f64 - 0.865) * 2.2)
+                                    .hypot((row as f64 / rows as f64 - 0.44) * 3.0);
+                                warmth = warmth.max(clamp(1.0 - dl * 2.1, 0.0, 1.0));
+                            }
+                            let wc = lerp_rgb(wall_base, wall_lit, warmth);
+                            let ch = sky_wash_glyph(0.14 + warmth * 0.18 + y_frac * 0.06, col, row);
+                            if ch != ' ' {
+                                grid.write(col as i64, row as i64, ch, wc, 98.8);
+                            }
+                        }
+                        for col in 0..cols {
+                            if col >= left_col && col <= right_col {
+                                continue;
+                            }
+                            if row == wain_row {
+                                grid.write(col as i64, row as i64, '-', trim_col, 95.0);
+                            } else if row > wain_row {
+                                if (col + row * 2) % 4 == 0 {
+                                    grid.write(
+                                        col as i64,
+                                        row as i64,
+                                        if col < left_col { '\\' } else { '/' },
+                                        ceil_wood,
+                                        98.2,
+                                    );
+                                }
+                            } else {
+                                let sch = sky_wash_glyph(0.18, col, row);
+                                if sch != ' ' {
+                                    grid.write(col as i64, row as i64, sch, wall_base, 98.6);
+                                }
+                            }
+                        }
+                    }
+
+                    for col in left_col..=right_col.min(cols.saturating_sub(1)) {
+                        let ch = if col == left_col || col == right_col { '+' } else { '=' };
+                        grid.write(col as i64, wall_bot as i64, ch, trim_col, 94.0);
+                    }
+
+                    // 3. Shoji yukimi window with glowing kumiko screens & mini-outdoor garden view
+                    let mut open_l = win_c0 + 4;
+                    let mut open_r = win_c1.saturating_sub(4);
                     if let Some(w) = window {
                         if win_c1 > win_c0 + 8 {
                             let r0 = ((w.y0 * rows as f64).floor() as usize).max(ceil_row + 1);
                             let r1 = ((w.y1 * rows as f64).ceil() as usize).min(wall_bot.saturating_sub(1));
                             let shoji_w = ((((win_c1 - win_c0) as f64) * 0.2).floor() as usize).clamp(3, 9);
-                            let open_l = win_c0 + shoji_w;
-                            let open_r = win_c1.saturating_sub(shoji_w);
+                            open_l = win_c0 + shoji_w;
+                            open_r = win_c1.saturating_sub(shoji_w);
                             let shoji_split_r = r0 + ((((r1.saturating_sub(r0)) as f64) * 0.65).floor() as usize).max(2);
+                            let carve_win_clouds = (theme == "day" || theme == "morning") && self.weather.kind == WKind::Clear;
+                            let cloud_ramp_w = [
+                                pal.cloud_shade,
+                                lerp_rgb(pal.cloud_shade, pal.cloud_light, 0.35),
+                                lerp_rgb(pal.cloud_shade, pal.cloud_light, 0.7),
+                                pal.cloud_light,
+                            ];
 
                             if w.show_sky && r1 > r0 + 1 {
+                                let c_thr = match theme {
+                                    "day" => 0.48,
+                                    "sunset" => 0.54,
+                                    _ => 0.64,
+                                };
                                 for row in (r0 + 1)..r1 {
                                     let ny = (row - r0) as f64 / (r1 - r0).max(1) as f64;
                                     let sky_rgb = sample_sky_row_color(&pal, ny);
@@ -1597,30 +1752,67 @@ impl SceneBackground for DataSceneBackground {
                                             } else if is_grid_c {
                                                 grid.write(col as i64, row as i64, '|', frame_col, 94.8);
                                             } else {
-                                                grid.write(col as i64, row as i64, ':', shoji_paper, 96.2);
+                                                let pg = lerp_rgb(shoji_paper, pal.celestial_glow, ny * 0.22 + if warm_theme { 0.14 } else { 0.04 });
+                                                grid.write(col as i64, row as i64, if (col + row) % 2 == 0 { ':' } else { '.' }, pg, 96.2);
                                             }
                                             continue;
                                         }
 
                                         let nx = (col as f64 - open_l as f64) / (open_r.saturating_sub(open_l).max(1) as f64);
-                                        let ridge_top = r1 as i64 - 1 - (1.1 + (nx * 5.2 + 0.8).sin() * 0.9).round() as i64;
-                                        let is_bamboo_col = col + 2 == open_r || col + 5 == open_r || col == open_l + 3;
-                                        if row as i64 >= r1 as i64 - 3 && is_bamboo_col && open_r > open_l + 9 {
-                                            let b_ch = if row as i64 == r1 as i64 - 3 && col + 5 == open_r { '/' } else { '|' };
-                                            grid.write(col as i64, row as i64, b_ch, pal.accent_near, 95.5);
-                                        } else if (row as i64) >= ridge_top {
-                                            let g_ch = if row as i64 == ridge_top { '^' } else { '.' };
-                                            grid.write(col as i64, row as i64, g_ch, pal.accent_far, 96.5);
-                                        } else if theme == "night" && hash_cell(col * 3, row * 5) > 0.92 {
-                                            grid.write(col as i64, row as i64, '*', pal.celestial, 97.0);
-                                        } else if theme != "night" && ((nx - 0.68) * 1.4).hypot(ny - 0.28) < 0.16 {
-                                            grid.write(col as i64, row as i64, 'o', pal.celestial, 97.0);
-                                        } else if theme == "night" && ((nx - 0.72) * 1.4).hypot(ny - 0.25) < 0.13 {
-                                            grid.write(col as i64, row as i64, ')', pal.celestial, 97.0);
+                                        let far_ridge = r1 as i64 - 2 - (1.4 + (nx * 4.4 + 0.4).sin() * 1.1).round() as i64;
+                                        let near_ridge = r1 as i64 - 1 - (0.8 + (nx * 7.2 - 0.5).cos() * 0.7).round() as i64;
+                                        let sway = (t * 1.1 + row as f64 * 0.55).sin() * 0.45;
+                                        let b_sway = sway.round() as i64;
+                                        let ci = col as i64;
+                                        let is_bamboo = open_r > open_l + 9
+                                            && row + 4 >= r1
+                                            && (ci == open_l as i64 + 3 + b_sway
+                                                || ci == open_r as i64 - 2 + b_sway
+                                                || ci == open_r as i64 - 5 + b_sway);
+                                        if row + 1 == r1 && (col.saturating_sub(open_l)) % 4 == 0 {
+                                            grid.write(ci, row as i64, '=', trim_col, 94.6);
+                                        } else if is_bamboo {
+                                            let leaf = row + 4 == r1 || ((row + col) % 3 == 0 && ci == open_r as i64 - 5 + b_sway);
+                                            grid.write(ci, row as i64, if leaf { '/' } else { '|' }, pal.accent_near, 95.2);
+                                        } else if (row as i64) >= near_ridge {
+                                            grid.write(ci, row as i64, if row as i64 == near_ridge { '^' } else { ':' }, pal.accent_near, 95.8);
+                                        } else if (row as i64) >= far_ridge {
+                                            grid.write(ci, row as i64, if row as i64 == far_ridge { '~' } else { '.' }, pal.accent_far, 96.4);
                                         } else {
-                                            let ch = sky_wash_glyph(0.24 + ny * 0.2, col, row);
-                                            if ch != ' ' {
-                                                grid.write(col as i64, row as i64, ch, sky_rgb, 98.5);
+                                            let raw_c = cloud_density(nx * 0.65, ny * 1.1, t, 1.5);
+                                            if raw_c > c_thr {
+                                                let str_v = clamp((raw_c - c_thr) / (1.0 - c_thr), 0.0, 1.0);
+                                                let c_ch = glyph_for(str_v * if carve_win_clouds { 0.44 } else { 0.62 }, col, row);
+                                                if c_ch != ' ' {
+                                                    let cc = cloud_ramp_w[(str_v * 3.0).round().clamp(0.0, 3.0) as usize];
+                                                    grid.write(ci, row as i64, c_ch, cc, 97.0);
+                                                    continue;
+                                                }
+                                            }
+                                            let d_cel = ((nx - 0.72) * 1.4).hypot(ny - 0.27);
+                                            if theme != "night" && d_cel < 0.24 {
+                                                let core = d_cel < 0.13;
+                                                let ch = if core {
+                                                    if d_cel < 0.06 { '@' } else { 'o' }
+                                                } else {
+                                                    ':'
+                                                };
+                                                grid.write(
+                                                    ci,
+                                                    row as i64,
+                                                    ch,
+                                                    if core { pal.celestial } else { pal.celestial_glow },
+                                                    if core { 96.0 } else { 97.4 },
+                                                );
+                                            } else if theme == "night" && d_cel < 0.15 {
+                                                grid.write(ci, row as i64, if d_cel < 0.09 { ')' } else { '.' }, pal.celestial, 96.2);
+                                            } else if theme == "night" && hash_cell(col * 3, row * 5) > 0.91 {
+                                                grid.write(ci, row as i64, '*', pal.celestial, 97.0);
+                                            } else {
+                                                let ch = sky_wash_glyph(0.28 + ny * 0.22, col, row);
+                                                if ch != ' ' {
+                                                    grid.write(ci, row as i64, ch, sky_rgb, 98.5);
+                                                }
                                             }
                                         }
                                     }
@@ -1649,7 +1841,7 @@ impl SceneBackground for DataSceneBackground {
                         }
                     }
 
-                    // 4. Tokonoma alcove on the back-left when space permits
+                    // 4. Recessed tokonoma alcove (wash, plinth, ink scroll, flower vase)
                     let toko_l = left_col + 2;
                     let toko_r = win_c0.saturating_sub(2);
                     if toko_r >= toko_l + 11 && wall_bot >= ceil_row + 7 {
@@ -1662,6 +1854,12 @@ impl SceneBackground for DataSceneBackground {
                         }
                         for row in (toko_top + 1)..toko_bot {
                             grid.write(toko_r as i64, row as i64, '|', trim_col, 93.5);
+                            for col in toko_l..toko_r {
+                                let rch = sky_wash_glyph(0.24, col, row);
+                                if rch != ' ' {
+                                    grid.write(col as i64, row as i64, rch, toko_wash, 98.0);
+                                }
+                            }
                         }
                         let s_mid = (toko_l + toko_r - 1) / 2;
                         let s_half = ((((toko_w.saturating_sub(4)) as f64) * 0.35).floor() as usize).clamp(2, 4);
@@ -1683,6 +1881,9 @@ impl SceneBackground for DataSceneBackground {
                                 grid.write((s_mid + 1) as i64, row as i64, '\\', pal.mono_ink, 94.8);
                             } else if row == sc_top + 2 && s_mid >= sc_l + 2 {
                                 grid.write(s_mid as i64, row as i64, '~', frame_col, 94.8);
+                                if sc_r >= s_mid + 2 {
+                                    grid.write((s_mid + 1) as i64, row as i64, 'o', pal.mono_accent, 94.8);
+                                }
                             }
                         }
                         let vase_c = (sc_r + 2).min(toko_r.saturating_sub(3));
@@ -1696,7 +1897,7 @@ impl SceneBackground for DataSceneBackground {
                         }
                     }
 
-                    // 5. 1-point perspective tatami mats + sun/moon light patch from the shoji window
+                    // 5. Woven 1-pt perspective tatami floor + mullioned sun/moon light pool & andon glow
                     let max_floor_row = (rows as f64 * 0.96).floor() as usize;
                     let floor_h = max_floor_row.saturating_sub(wall_bot).max(3);
                     let band_norms = [0.16_f64, 0.37, 0.64];
@@ -1708,6 +1909,9 @@ impl SceneBackground for DataSceneBackground {
                     let back_half_w = ((right_col.saturating_sub(left_col) as f64) * 0.5).max(12.0);
                     let light_tilt_x = clamp(-pal.light_dir[0] * 0.9, -0.6, 0.6);
                     let vp_floor_span = (wall_bot.saturating_sub(vp_row)).max(1) as f64;
+                    let beam_span_l = open_l as f64;
+                    let beam_span_r = open_r as f64;
+                    let mid_mullion_col = ((open_l + open_r) as f64) * 0.5;
 
                     for row in (wall_bot + 1)..max_floor_row {
                         let dy_row = (row - wall_bot) as f64;
@@ -1718,9 +1922,11 @@ impl SceneBackground for DataSceneBackground {
                         let band_idx = seam_rows.iter().filter(|&&sr| row > sr).count();
 
                         let floor_frac = dy_row / floor_h as f64;
-                        let beam_min = win_c0 as f64 + light_tilt_x * floor_frac * cols as f64 * 0.16 - floor_frac * 3.0;
-                        let beam_max = win_c1 as f64 + light_tilt_x * floor_frac * cols as f64 * 0.16 + floor_frac * 5.0;
-                        let in_beam_depth = floor_frac > 0.04 && floor_frac < 0.72;
+                        let mat_tone = lerp_rgb(tatami_dark, tatami_light, clamp(floor_frac * 0.85, 0.0, 1.0));
+                        let beam_shift = light_tilt_x * floor_frac * cols as f64 * 0.16;
+                        let beam_min = beam_span_l + beam_shift - floor_frac * 3.0;
+                        let beam_max = beam_span_r + beam_shift + floor_frac * 5.0;
+                        let in_beam_depth = floor_frac > 0.03 && floor_frac < 0.78;
 
                         for col in 0..cols {
                             let ci = col as i64;
@@ -1733,8 +1939,9 @@ impl SceneBackground for DataSceneBackground {
                                 continue;
                             }
                             if ci < wall_edge_l || ci > wall_edge_r {
-                                if hash_cell(col + 17, row) > 0.93 {
-                                    grid.write(ci, row as i64, '.', frame_col, 98.5);
+                                let sw_ch = sky_wash_glyph(0.16, col, row);
+                                if sw_ch != ' ' {
+                                    grid.write(ci, row as i64, sw_ch, wall_base, 98.5);
                                 }
                                 continue;
                             }
@@ -1747,7 +1954,7 @@ impl SceneBackground for DataSceneBackground {
                             let is_vert_seam = seam_dist * half_mat_unit < 0.52;
 
                             if is_horiz_seam {
-                                grid.write(ci, row as i64, if is_vert_seam { '+' } else { '-' }, frame_col, 95.8);
+                                grid.write(ci, row as i64, if is_vert_seam { '+' } else { '-' }, frame_col, 95.6);
                                 continue;
                             }
                             if is_vert_seam {
@@ -1758,28 +1965,45 @@ impl SceneBackground for DataSceneBackground {
                                 } else {
                                     '|'
                                 };
-                                grid.write(ci, row as i64, diag_ch, frame_col, 95.8);
+                                grid.write(ci, row as i64, diag_ch, frame_col, 95.6);
                                 continue;
                             }
 
-                            let beam_mid = (beam_min + beam_max) * 0.5;
-                            let beam_half = (beam_max - beam_min) * 0.44;
-                            let in_sun = in_beam_depth
-                                && theme != "light"
-                                && (col as f64) >= beam_min
-                                && (col as f64) <= beam_max
-                                && (col as f64 - beam_mid).abs() <= beam_half;
+                            let beam_center = (beam_min + beam_max) * 0.5;
+                            let beam_half = ((beam_max - beam_min) * 0.5).max(1.0);
+                            let mullion_gap = (col as f64 - (mid_mullion_col + beam_shift)).abs() < 0.9;
+                            let beam_fade = if in_beam_depth && theme != "light" && !mullion_gap {
+                                clamp(1.0 - (col as f64 - beam_center).abs() / beam_half, 0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            let lantern_glow = if warm_theme {
+                                let d_lan = ((col as f64 / cols as f64 - 0.865) * 3.0)
+                                    .hypot((row as f64 / rows as f64 - 0.52) * 3.6);
+                                clamp(1.0 - d_lan * 2.1, 0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            let light_boost = beam_fade.max(lantern_glow * 0.8);
+
+                            if light_boost > 0.14 {
+                                let lc = lerp_rgb(sun_beam_col, pal.celestial, light_boost * 0.35);
+                                let l_ch = sky_wash_glyph(0.14 + light_boost * 0.2, col, row);
+                                if l_ch != ' ' {
+                                    grid.write(ci, row as i64, l_ch, lc, 96.6);
+                                    continue;
+                                }
+                            }
 
                             let mat_tile = u_shift.floor() as i64 + band_idx as i64;
                             let weave_hit = if mat_tile.rem_euclid(2) == 0 {
-                                col % 4 == 0 && (row + col) % 3 == 0
+                                col % 2 == 0 && (row + col) % 3 != 0
                             } else {
-                                row % 2 == 0 && col % 5 == 0
+                                row % 2 == 0 && col % 3 != 0
                             };
-                            if in_sun && hash_cell(col + 9, row + 3) > 0.68 {
-                                grid.write(ci, row as i64, if (col + row) % 3 == 0 { ':' } else { '.' }, sun_beam_col, 96.8);
-                            } else if weave_hit {
-                                grid.write(ci, row as i64, '\'', floor_rgb, 97.2);
+                            if weave_hit && hash_cell(col + 5, row * 2) > 0.48 {
+                                let w_ch = if mat_tile.rem_euclid(2) == 0 { ':' } else { '\'' };
+                                grid.write(ci, row as i64, w_ch, mat_tone, 97.6);
                             }
                         }
                     }

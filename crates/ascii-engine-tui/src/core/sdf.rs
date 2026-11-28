@@ -200,6 +200,7 @@ pub struct SdfRenderOpts {
     pub rx_span: f64,
     pub ry_min: f64,
     pub ry_span: f64,
+    pub min_row_clip: Option<i64>,
 }
 
 impl Default for SdfRenderOpts {
@@ -214,6 +215,7 @@ impl Default for SdfRenderOpts {
             rx_span: 0.24,
             ry_min: 0.09,
             ry_span: 0.08,
+            min_row_clip: None,
         }
     }
 }
@@ -293,6 +295,11 @@ pub fn render_sdf_actor(
     let miss_cutoff = cell_local_h * 0.62;
 
     for row in min_row..=max_row {
+        if let Some(clip_r) = opts.min_row_clip {
+            if row < clip_r {
+                continue;
+            }
+        }
         let wy = (body_base_y - off_y - (row as f64 + 0.5) * chh) * inv;
         for col in min_col..=max_col {
             let wx = (off_x + (col as f64 + 0.5) * cw - world_x) * inv;

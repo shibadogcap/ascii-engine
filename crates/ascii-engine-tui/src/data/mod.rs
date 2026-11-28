@@ -862,5 +862,123 @@ mod tests {
         let fb1 = eng2.actors[0].bounds(&vp, eng2.background.space());
         let fy1 = fb1.ground_y / vp.css_h;
         assert!(fy1 >= 0.58 && fy1 <= 0.92, "expected stepped fish to stay in shore water (normY={fy1})");
+
+        // Regression test 1: bound bunny advances >= 1.0 BL over 1.0s (no stationary scurrying)
+        let lawn_json = r##"{
+  "schemaVersion": 1,
+  "id": "lawn_smoke",
+  "label": { "en": "Lawn Smoke" },
+  "space": { "kind": "perspective_ground", "horizonY": 0.45, "floorBottomY": 0.89, "perspPow": 1.38 },
+  "themes": { "day": { "isDark": false, "background": "#e8eef2", "monoInk": [30, 34, 42] } },
+  "layers": [ { "type": "horizon_line" } ]
+}"##;
+        register_background_spec(&mut bg_reg, Arc::new(parse_background_spec(&parse_json(lawn_json).unwrap()).unwrap()));
+        let hop_bun_json = r##"{
+  "schemaVersion": 1,
+  "id": "hop_bun",
+  "label": { "en": "Hop Bun" },
+  "locomotion": "quadruped",
+  "defaultVariant": "white",
+  "rig": {
+    "pawY": 0.035,
+    "spine": { "hip": [-0.22, 0.44], "chest": [0.16, 0.46], "head": [0.32, 0.66] },
+    "quadruped": {
+      "sockets": [[0.2, 0.11], [0.2, -0.11], [-0.22, 0.11], [-0.22, -0.11]],
+      "frontRootOffset": [0.02, -0.02, 0.09],
+      "hindRootOffset": [0.0, 0.0, 0.1],
+      "frontLengths": [0.22, 0.22],
+      "hindLengths": { "femurStand": 0.2, "femurFold": 0.18, "tibia": 0.22, "metatarsal": 0.14 },
+      "gait": { "mode": "bound", "boundCycleSec": 0.44, "boundHeight": 0.56, "boundPitchAmp": 0.36, "boundStride": 1.28, "boundSpineFlex": 0.16 },
+      "legRadii": { "frontUpper": [0.05, 0.04], "frontLower": [0.04, 0.03], "hindUpper": [0.08, 0.05], "hindMid": [0.05, 0.04], "hindLower": [0.04, 0.03], "paw": [0.05, 0.03, 0.04], "pawForwardOffset": 0.02, "blendK": 0.05 }
+    }
+  },
+  "geometry": { "parts": [ { "space": "body", "shape": "capsule", "op": "union", "a": { "joint": "hip" }, "b": { "joint": "chest" }, "r": 0.16 } ] },
+  "materials": { "slots": [ { "name": "primary", "isPrimary": true }, { "name": "ink", "isInk": true } ] },
+  "behavior": { "cruiseSpeed": [1.35, 1.65], "paceVariation": 0.15, "dayWeights": { "day": { "hop": 1.0 } } },
+  "variants": { "white": { "label": { "en": "White" }, "palettes": { "day": { "primary": [240, 238, 234] } } } }
+}"##;
+        let mut reg_bun = CharacterRegistry::new();
+        register_animal_spec(&mut reg_bun, Arc::new(parse_animal_spec(&parse_json(hop_bun_json).unwrap()).unwrap()));
+        let mut eng_bun = SceneEngine::new(
+            bg_reg.create("lawn_smoke", &BackgroundConfig::default()).unwrap(),
+            vec![reg_bun.create("hop_bun", 20, &CastItem { species: "hop_bun".into(), x: 0.16, z: 0.52, behavior: Some("hop".into()), ..Default::default() }).unwrap()],
+            reg_bun,
+        );
+        for _ in 0..6 {
+            eng_bun.step(0.05, 100, 32);
+        }
+        let mut prev_b = eng_bun.actors[0].bounds(&vp, eng_bun.background.space());
+        let mut moved_bl = 0.0_f64;
+        for _ in 0..40 {
+            eng_bun.step(0.05, 100, 32);
+            let cur_b = eng_bun.actors[0].bounds(&vp, eng_bun.background.space());
+            moved_bl += (cur_b.screen_x - prev_b.screen_x).hypot(cur_b.ground_y - prev_b.ground_y) / prev_b.scale_px.max(1.0);
+            prev_b = cur_b;
+        }
+        assert!(moved_bl >= 2.2, "expected bound travel >= 2.2 BL over 2s, got {moved_bl}");
+
+        // Regression test 2: owl perching never warps across frames from far approach through touchdown
+        let owl_json = r##"{
+  "schemaVersion": 1,
+  "id": "owl_smoke",
+  "label": { "en": "Owl" },
+  "locomotion": "hover",
+  "defaultVariant": "mori",
+  "rig": {
+    "pawY": 0.03,
+    "spine": { "hip": [-0.08, 0.24], "chest": [0.04, 0.5], "head": [0.1, 0.72] },
+    "hover": { "flightAltitudeRange": [0.18, 0.42], "verticalSpeed": 0.26, "canPerch": true }
+  },
+  "geometry": { "parts": [ { "space": "body", "shape": "capsule", "op": "union", "a": { "joint": "hip" }, "b": { "joint": "chest" }, "r": 0.14 } ] },
+  "materials": { "slots": [ { "name": "primary", "isPrimary": true }, { "name": "ink", "isInk": true } ] },
+  "behavior": { "cruiseSpeed": [1.2, 1.6], "perchChance": 1.0 },
+  "variants": { "mori": { "label": { "en": "Mori" }, "palettes": { "day": { "primary": [120, 90, 60] } } } }
+}"##;
+        let mut reg_owl = CharacterRegistry::new();
+        register_animal_spec(&mut reg_owl, Arc::new(parse_animal_spec(&parse_json(owl_json).unwrap()).unwrap()));
+        let bg_owl = bg_reg.create("shore_smoke", &BackgroundConfig::default()).unwrap();
+        let o0 = reg_owl.create("owl_smoke", 11, &CastItem { species: "owl_smoke".into(), x: 0.82, z: 0.22, behavior: Some("trot".into()), ..Default::default() }).unwrap();
+        let mut eng_owl = SceneEngine::new(bg_owl, vec![o0], reg_owl);
+        eng_owl.step(0.05, 100, 32);
+        {
+            let owl = eng_owl.actors[0].as_any_mut().downcast_mut::<DataCharacterActor>().unwrap();
+            owl.set_behavior_timed("sit", 8.0);
+        }
+        let mut prev_pos = {
+            let b = eng_owl.actors[0].bounds(&vp, eng_owl.background.space());
+            (b.screen_x / vp.css_w, b.center_y / vp.css_h)
+        };
+        let mut max_jump = 0.0_f64;
+        for _ in 0..80 {
+            eng_owl.step(0.05, 100, 32);
+            let b = eng_owl.actors[0].bounds(&vp, eng_owl.background.space());
+            let cur = (b.screen_x / vp.css_w, b.center_y / vp.css_h);
+            max_jump = max_jump.max((cur.0 - prev_pos.0).hypot(cur.1 - prev_pos.1));
+            prev_pos = cur;
+        }
+        assert!(max_jump < 0.045, "owl perching should glide smoothly without warping (max_jump={max_jump})");
+
+        // Regression test 3: koi pixels on shore stay strictly below the shoreline wave row even at size=1.3
+        let mut reg_fish2 = CharacterRegistry::new();
+        register_animal_spec(&mut reg_fish2, Arc::new(parse_animal_spec(&parse_json(fish_json).unwrap()).unwrap()));
+        let mut eng_fish = SceneEngine::new(
+            bg_reg.create("shore_smoke", &BackgroundConfig::default()).unwrap(),
+            vec![reg_fish2.create("koi_smoke", 12, &CastItem { species: "koi_smoke".into(), size: 1.3, x: 0.5, z: 0.72, behavior: Some("trot".into()), ..Default::default() }).unwrap()],
+            reg_fish2,
+        );
+        eng_fish.step(0.05, 96, 30);
+        let mut grid = Grid::new(96, 30);
+        eng_fish.render_to_grid(&mut grid);
+        for row in 0..30 {
+            for col in 0..96 {
+                let cell = &grid.cells[row * 96 + col];
+                if cell.ch != ' ' && cell.depth >= 8.0 && cell.depth < 80.0 {
+                    let nx = col as f64 / 95.0;
+                    let shore_z = eng_fish.background.space().shore_z_at(nx, eng_fish.elapsed);
+                    let shore_row = (eng_fish.background.space().z_to_screen_y(shore_z, 30.0).round() as usize).clamp(5, 25);
+                    assert!(row > shore_row, "fish pixel '{}' at (col={col}, row={row}) climbed above shore_row={shore_row}", cell.ch);
+                }
+            }
+        }
     }
 }

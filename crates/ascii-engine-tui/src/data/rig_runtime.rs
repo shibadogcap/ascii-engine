@@ -135,6 +135,7 @@ pub struct DataCharacterActor {
     smooth_tongue: f64,
     wag_boost: f64,
     last_scale_px: f64,
+    last_css_h: f64,
     rng_seed: u32,
 }
 
@@ -296,6 +297,7 @@ impl DataCharacterActor {
             water_depth_init: false,
             pace_mult: 1.0,
             pace_timer: 1.6 + rng() * 2.4,
+            last_css_h: 0.0,
             cached_water: None,
             cached_perches: Vec::new(),
             cached_space_y: (0.45, 0.89, 1.38),
@@ -386,7 +388,10 @@ impl DataCharacterActor {
             .map(|s| s.shore_z_at(self.x, self.time))
             .unwrap_or_else(|| self.cached_shore_z(self.x));
         if self.spec.locomotion == LocomotionKind::Swim {
-            return ((shore_z + 0.06).min(0.86), 0.93);
+            let z_min = (shore_z + 0.08)
+                .max(wz.shore_z + wz.shore_wave_amp * 1.4 + 0.06)
+                .min(0.84);
+            return (z_min, 0.94);
         }
         if self.has_aquatic_mode() {
             return (0.1, 0.92);
@@ -536,7 +541,7 @@ impl DataCharacterActor {
         mode == QuadGaitMode::Bound || self.behavior == "hop"
     }
 
-    fn should_use_suspension(&self, desired_speed: f64) -> (bool, bool) {
+    fn should_use_suspension(&self, desired_speed: f64, heading_err: f64) -> (bool, bool) {
         if self.spec.locomotion != LocomotionKind::Quadruped {
             return (false, false);
         }
@@ -557,20 +562,26 @@ impl DataCharacterActor {
         if mode == QuadGaitMode::Bound || self.behavior == "hop" {
             return (true, true);
         }
+        if heading_err >= 1.75 {
+            return (false, false);
+        }
         if mode == QuadGaitMode::Gallop {
             return (true, false);
         }
         if let Some(t) = thr {
-            if desired_speed >= t
-                || (self.hop_active && desired_speed.max(self.speed) >= t * 0.85)
-            {
+            if desired_speed >= t || (self.hop_active && desired_speed.max(self.speed) >= t * 0.85) {
                 return (true, false);
             }
         }
         (false, false)
     }
 
-    fn resolve_swim_depth_range(&self, space: Option<&dyn SceneSpace>) -> (f64, f64) {
+    fn resolve_swim_depth_range(
+        &self,
+        space: Option<&dyn SceneSpace>,
+        scale_px: Option<f64>,
+        css_h: Option<f64>,
+    ) -> (f64, f64) {
         let (a0, a1) = self
             .spec
             .rig
@@ -581,15 +592,41 @@ impl DataCharacterActor {
         let wz_opt = space.and_then(|s| s.water_zone()).or(self.cached_water.as_ref());
         if let Some(wz) = wz_opt {
             let (w0, w1) = (wz.depth_range[0], wz.depth_range[1]);
+            let scale_use = scale_px.unwrap_or(self.last_scale_px);
+            let css_h_use = css_h.unwrap_or(self.last_css_h);
+            let top_body_bl = self.spec.bounds.mid_y + 0.46;
+            let bob_clear = self
+                .spec
+                .rig
+                .swim
+                .as_ref()
+                .map(|s| s.bob_amp)
+                .unwrap_or(0.06)
+                * 0.28;
+            let top_clear_norm = if scale_use > 0.0 && css_h_use > 0.0 {
+                clamp(((top_body_bl + bob_clear) * scale_use) / css_h_use, 0.12, 0.46)
+            } else {
+                0.24
+            };
             if wz.mode == WaterMode::Front {
-                return (w0, w1);
+                let local_shore_z = space
+                    .map(|s| s.shore_z_at(self.x, self.time))
+                    .unwrap_or_else(|| self.cached_shore_z(self.x));
+                let worst_shore_z = local_shore_z.max(wz.shore_z + wz.shore_wave_amp * 1.4);
+                let surf_y = space
+                    .map(|s| s.z_to_screen_y(worst_shore_z, 1.0).max(wz.surface_y))
+                    .unwrap_or(wz.surface_y);
+                let safe_lo = clamp(surf_y + top_clear_norm + 0.025, 0.3, 0.98);
+                let safe_hi = clamp(w1.max(safe_lo + 0.03), safe_lo + 0.02, 0.99);
+                return (safe_lo, safe_hi);
             }
             let lo = a0.max(w0);
             let hi = a1.min(w1);
-            if hi - lo >= 0.1 {
-                return (lo, hi);
-            }
-            return (w0, w1);
+            let (base_lo, base_hi) = if hi - lo >= 0.1 { (lo, hi) } else { (w0, w1) };
+            let surf_y = wz.surface_y;
+            let safe_lo = clamp(base_lo.max(surf_y + top_clear_norm * 0.85), 0.24, 0.78);
+            let safe_hi = clamp(base_hi.max(safe_lo + 0.14), safe_lo + 0.1, 0.94);
+            return (safe_lo, safe_hi);
         }
         (a0, a1)
     }
@@ -603,10 +640,15 @@ impl DataCharacterActor {
                 .as_ref()
                 .map(|s| (s.bob_freq, s.bob_amp))
                 .unwrap_or((1.6, 0.06));
-            let (dy0, dy1) = self.resolve_swim_depth_range(Some(space));
+            let (dy0, dy1) = self.resolve_swim_depth_range(Some(space), Some(scale_px), Some(css_h));
             let y_norm = clamp(self.swim_y_norm, dy0, dy1);
             let bob = (self.time * bf).sin() * ba * scale_px * 0.25;
-            return y_norm * css_h + bob;
+            let raw_y = y_norm * css_h + bob;
+            return if space.water_zone().is_some_and(|w| w.mode == WaterMode::Front) {
+                raw_y.max(dy0 * css_h)
+            } else {
+                raw_y
+            };
         }
         let ground_y = space.z_to_screen_y(self.z, css_h) - self.support_lift_norm * css_h;
         if self.has_aquatic_mode() && self.swim_blend > 0.01 {
@@ -636,7 +678,7 @@ impl DataCharacterActor {
         let wz_opt = self.cached_water.clone();
         let (z_min, z_max) = self.resolve_terrain_z_bounds(None);
         if self.spec.locomotion == LocomotionKind::Swim {
-            let (dy0, dy1) = self.resolve_swim_depth_range(None);
+            let (dy0, dy1) = self.resolve_swim_depth_range(None, None, None);
             for attempt in 0..6 {
                 let cand = dy0 + self.next_rand() * (dy1 - dy0).max(0.05);
                 if (cand - self.swim_y_norm).abs() >= 0.16 || attempt == 5 {
@@ -1130,33 +1172,33 @@ impl DataCharacterActor {
                     let mut ly = self.paw_y;
                     if t_leg < c_end {
                         let p = t_leg / c_end;
-                        lx = f.sock_x + lerp(0.02, if is_front { -0.06 * s } else { 0.14 * s }, p);
+                        lx = f.sock_x + lerp(0.02, if is_front { -0.05 * s } else { 0.11 * s }, p);
                     } else if t_leg < mid_flight {
                         let p = (t_leg - c_end) / (mid_flight - c_end).max(0.02);
                         lx = f.sock_x
                             + lerp(
-                                if is_front { -0.05 * s } else { 0.14 * s },
-                                if is_front { 0.24 * s } else { -0.26 * s },
+                                if is_front { -0.05 * s } else { 0.11 * s },
+                                if is_front { 0.21 * s } else { -0.21 * s },
                                 p,
                             );
-                        ly = self.paw_y + lerp(0.02, if is_front { 0.14 } else { 0.085 }, p);
+                        ly = self.paw_y + lerp(0.02, if is_front { 0.12 } else { 0.075 }, p);
                     } else if t_leg < f_end {
                         let p = (t_leg - mid_flight) / (f_end - mid_flight).max(0.02);
                         lx = f.sock_x
                             + lerp(
-                                if is_front { 0.24 * s } else { -0.26 * s },
-                                if is_front { 0.26 * s } else { 0.12 * s },
+                                if is_front { 0.21 * s } else { -0.21 * s },
+                                if is_front { 0.21 * s } else { 0.11 * s },
                                 p,
                             );
                         ly = self.paw_y
                             + lerp(
-                                if is_front { 0.14 } else { 0.085 },
-                                if is_front { 0.02 } else { 0.075 },
+                                if is_front { 0.12 } else { 0.075 },
+                                if is_front { 0.02 } else { 0.065 },
                                 p,
                             );
                     } else {
                         let p = (t_leg - f_end) / (1.0 - f_end).max(0.02);
-                        lx = f.sock_x + lerp(if is_front { 0.25 * s } else { 0.12 * s }, 0.03, p);
+                        lx = f.sock_x + lerp(if is_front { 0.21 * s } else { 0.11 * s }, 0.02, p);
                         ly = self.paw_y + lerp(0.015, 0.0, p);
                     }
                     return v3(lx + z_sign * 0.008, ly, f.sock_z);
@@ -1594,7 +1636,7 @@ impl CharacterActor for DataCharacterActor {
                 self.wing_fold_blend = 1.0;
             }
         } else if self.spec.locomotion == LocomotionKind::Swim {
-            let (dy0, dy1) = self.resolve_swim_depth_range(None);
+            let (dy0, dy1) = self.resolve_swim_depth_range(None, None, None);
             if self.behavior == "nap" {
                 self.swim_y_norm = clamp(dy1 - 0.05, dy0, dy1);
             } else {
@@ -1775,6 +1817,7 @@ impl CharacterActor for DataCharacterActor {
 
         let scale_px = space.actor_scale_px(viewport.css_w, viewport.css_h, self.z, self.effective_size());
         self.last_scale_px = scale_px;
+        self.last_css_h = viewport.css_h;
         let yard_w = viewport.css_w.max(1.0);
         let yard_h = (viewport.css_h * (space.floor_bottom_y() - space.horizon_y()).max(0.05)).max(1.0);
         let z_slope = space.z_slope(self.z);
@@ -1807,7 +1850,7 @@ impl CharacterActor for DataCharacterActor {
             let in_w_now = space.is_point_in_water(self.x, self.z, self.time);
             self.prev_in_water = in_w_now;
             if self.spec.locomotion == LocomotionKind::Swim {
-                let (dy0, dy1) = self.resolve_swim_depth_range(Some(space));
+                let (dy0, dy1) = self.resolve_swim_depth_range(Some(space), Some(scale_px), Some(viewport.css_h));
                 self.swim_y_norm = clamp(self.swim_y_norm, dy0, dy1);
                 self.target_swim_y = clamp(self.target_swim_y, dy0, dy1);
             } else if self.has_aquatic_mode() {
@@ -2167,7 +2210,14 @@ impl CharacterActor for DataCharacterActor {
                 } else {
                     desired_heading = dz_px.atan2(dx_px);
                     has_steer_goal = true;
-                    let arrive = clamp(dist_px / (scale_px * 1.35).max(1.0), 0.34, 1.0);
+                    let min_arrive = if self.behavior == "zoomies" {
+                        0.85
+                    } else if self.behavior == "hop" && self.is_bound_mode() {
+                        0.72
+                    } else {
+                        0.34
+                    };
+                    let arrive = clamp(dist_px / (scale_px * 1.35).max(1.0), min_arrive, 1.0);
                     let in_aq = self.has_aquatic_mode() && self.swim_blend > 0.35;
                     let mut base_spd = if self.behavior == "zoomies" {
                         if in_aq {
@@ -2271,14 +2321,34 @@ impl CharacterActor for DataCharacterActor {
             }
         }
 
+        let susp_heading_err = if has_steer_goal {
+            angle_diff(desired_heading, self.heading).abs()
+        } else {
+            0.0
+        };
         let (bounding_now, is_bound_style) = if matches!(self.perch_phase, PerchPhase::JumpingUp | PerchPhase::JumpingDown) {
             (false, false)
         } else {
-            self.should_use_suspension(desired_speed)
+            self.should_use_suspension(desired_speed, susp_heading_err)
         };
         let mut target_body_pitch = 0.0;
         let mut target_bank_roll = 0.0;
         let mut effective_desired_speed = desired_speed;
+
+        if self.spec.locomotion == LocomotionKind::Hover
+            && self.active_perch_id.is_some()
+            && (self.ball_phase != BallPhase::Idle
+                || (self.play_mode != PlayMode::None && self.play_mode != PlayMode::Chill))
+        {
+            self.active_perch_id = None;
+            self.perch_target_lift = 0.0;
+        }
+
+        let perch_dist_norm = if self.spec.locomotion == LocomotionKind::Hover && self.active_perch_id.is_some() {
+            (self.perch_target_x - self.x).hypot(self.perch_target_z - self.z)
+        } else {
+            0.0
+        };
 
         let hover_target_support = if self.spec.locomotion == LocomotionKind::Hover && self.active_perch_id.is_some() {
             self.perch_target_lift
@@ -2305,21 +2375,31 @@ impl CharacterActor for DataCharacterActor {
             if hover_wants_flight && self.air_lift_norm < hy0 * 0.72 {
                 effective_desired_speed = effective_desired_speed.max(self.cruise_speed * 1.08);
                 has_steer_goal = true;
+            } else if !hover_wants_flight && self.active_perch_id.is_some() && self.support_lift_norm == 0.0 {
+                force_not_resting = true;
+                let pdx = (self.perch_target_x - self.x) * yard_w;
+                let pdz = ((self.perch_target_z - self.z) * yard_h * z_slope) / 0.8;
+                if perch_dist_norm > 0.075 {
+                    self.behavior_timer = self.behavior_timer.max(1.5);
+                    desired_heading = pdz.atan2(pdx);
+                    has_steer_goal = true;
+                    effective_desired_speed =
+                        self.cruise_speed * if perch_dist_norm > 0.22 { 1.08 } else { 0.72 };
+                } else {
+                    if perch_dist_norm > 0.008 {
+                        desired_heading = pdz.atan2(pdx);
+                        has_steer_goal = true;
+                    }
+                    effective_desired_speed = effective_desired_speed.min(self.cruise_speed * 0.32);
+                }
             } else if !hover_wants_flight && self.air_lift_norm > hover_target_support + 0.025 {
                 force_not_resting = true;
                 let excess = self.air_lift_norm - hover_target_support;
                 effective_desired_speed = effective_desired_speed.max(
                     self.cruise_speed * if excess > 0.07 { 0.86 } else { 0.44 },
                 );
-                if self.active_perch_id.is_some() {
-                    let pdx = (self.perch_target_x - self.x) * yard_w;
-                    let pdz = ((self.perch_target_z - self.z) * yard_h * z_slope) / 0.8;
-                    if (pdx * pdx + pdz * pdz).sqrt() > scale_px * 0.25 {
-                        desired_heading = pdz.atan2(pdx);
-                        has_steer_goal = true;
-                    }
-                } else if self.cached_water.as_ref().is_some_and(|w| w.mode == WaterMode::Front) && in_water {
-                    let land_z = (space.shore_z_at(self.x, self.time) - 0.1).max(0.14);
+                if self.cached_water.as_ref().is_some_and(|w| w.mode == WaterMode::Front) && in_water {
+                    let land_z = (space.shore_z_at(self.x, self.time) - 0.12).max(0.14);
                     desired_heading = (((land_z - self.z) * yard_h * z_slope) / 0.8).atan2(0.0);
                     has_steer_goal = true;
                 }
@@ -2327,26 +2407,33 @@ impl CharacterActor for DataCharacterActor {
         }
 
         if bounding_now {
-            let (cycle_sec, height, pitch_amp, _crouch, _lead_lag, flight_duty, crouch_end, flight_end, _st, _sf) =
+            let (_cycle_sec, height, pitch_amp, _crouch, _lead_lag, flight_duty, crouch_end, flight_end, stride, _sf) =
                 self.resolve_suspension_params(is_bound_style);
+            let prev_hop_active = self.hop_active;
             self.hop_active = true;
             self.hop_is_bound_style = is_bound_style;
+            if !prev_hop_active && !is_bound_style {
+                self.hop_cycle = crouch_end * 0.5;
+            }
             let prev_cycle = self.hop_cycle;
-            let fast = self.behavior == "zoomies" || self.play_mode == PlayMode::Flee;
-            let spd_ref = self.cruise_speed.max(0.45);
-            let spd_ratio = clamp(desired_speed.max(self.speed) / spd_ref, 0.72, 1.55);
-            let raw_dur = cycle_sec / spd_ratio.powf(0.65);
-            let cycle_dur = if fast {
-                raw_dur * if is_bound_style { 0.84 } else { 0.9 }
+            let stride_len_bl = if is_bound_style { 1.45 } else { 1.75 } * stride;
+            let in_flight = self.hop_cycle >= crouch_end && self.hop_cycle < flight_end;
+            let phase_step = if in_flight {
+                (self.speed / stride_len_bl).max(0.35) * dt
             } else {
-                raw_dur
+                (self.speed.max(0.22) / stride_len_bl) * dt
             };
-            self.hop_cycle = (self.hop_cycle + dt / cycle_dur.max(0.15)) % 1.0;
+            self.hop_cycle = (self.hop_cycle + phase_step) % 1.0;
             if self.hop_cycle < crouch_end {
-                effective_desired_speed = desired_speed * if is_bound_style { 0.42 } else { 0.82 };
+                effective_desired_speed = desired_speed * if is_bound_style { 0.86 } else { 0.96 };
                 self.jump_offset = 0.0;
                 target_body_pitch = -pitch_amp * 0.3;
             } else if self.hop_cycle < flight_end {
+                if prev_cycle < crouch_end {
+                    self.speed = self
+                        .speed
+                        .max(desired_speed * if is_bound_style { 1.48 } else { 1.18 });
+                }
                 let ft = (self.hop_cycle - crouch_end) / flight_duty.max(0.05);
                 let hop_h = height
                     * if self.behavior == "zoomies" {
@@ -2357,14 +2444,14 @@ impl CharacterActor for DataCharacterActor {
                 self.jump_offset = (ft * std::f64::consts::PI).sin() * hop_h;
                 effective_desired_speed = desired_speed
                     * if is_bound_style {
-                        1.52 - 0.28 * ft
+                        1.65 - 0.16 * ft
                     } else {
-                        1.16 - 0.12 * ft
+                        1.32 - 0.08 * ft
                     };
                 target_body_pitch = (ft * std::f64::consts::PI).cos() * pitch_amp;
             } else {
                 self.jump_offset = 0.0;
-                effective_desired_speed = desired_speed * if is_bound_style { 0.48 } else { 0.86 };
+                effective_desired_speed = desired_speed * if is_bound_style { 0.9 } else { 0.98 };
                 target_body_pitch = -pitch_amp * 0.28;
                 if prev_cycle < flight_end {
                     self.snap_feet_under_body();
@@ -2528,7 +2615,7 @@ impl CharacterActor for DataCharacterActor {
 
         if self.spec.locomotion == LocomotionKind::Swim {
             if let Some(sw) = &self.spec.rig.swim {
-                let (dy0, dy1) = self.resolve_swim_depth_range(Some(space));
+                let (dy0, dy1) = self.resolve_swim_depth_range(Some(space), Some(scale_px), Some(viewport.css_h));
                 let mut goal_y = if self.behavior == "nap" {
                     clamp(dy1 - 0.05, dy0, dy1)
                 } else {
@@ -2580,8 +2667,9 @@ impl CharacterActor for DataCharacterActor {
                     self.active_perch_id = None;
                 }
                 if !wants_flight && self.support_lift_norm > 0.0 {
-                    self.x = self.perch_target_x;
-                    self.z = self.perch_target_z;
+                    let pull = 1.0 - (-8.0 * dt).exp();
+                    self.x = lerp(self.x, self.perch_target_x, pull);
+                    self.z = lerp(self.z, self.perch_target_z, pull);
                     self.air_lift_norm = 0.0;
                     self.air_vy = 0.0;
                     self.speed = 0.0;
@@ -2593,11 +2681,22 @@ impl CharacterActor for DataCharacterActor {
                     if wants_flight && self.target_air_lift < hy0 {
                         self.target_air_lift = hy0 + self.next_rand() * (hy1 - hy0).max(0.04);
                     }
-                    let goal_lift = if wants_flight {
+                    let approaching_perch = !wants_flight && self.active_perch_id.is_some() && perch_dist_norm > 0.075;
+                    let flare_to_perch = !wants_flight && self.active_perch_id.is_some() && perch_dist_norm <= 0.075;
+                    let wait_water = !wants_flight
+                        && self.active_perch_id.is_none()
+                        && self.cached_water.as_ref().is_some_and(|w| w.mode == WaterMode::Front)
+                        && in_water;
+                    let mut goal_lift = if wants_flight {
                         clamp(self.target_air_lift, hy0, hy1)
                     } else {
                         hover_target_support
                     };
+                    if approaching_perch {
+                        goal_lift = hover_target_support + clamp((perch_dist_norm - 0.04) * 0.65, 0.04, 0.26);
+                    } else if wait_water {
+                        goal_lift = goal_lift.max(0.08);
+                    }
                     let base_lift_spd = v_spd * if self.behavior == "zoomies" { 1.45 } else { 1.0 };
                     let max_lift_spd = if wants_flight && self.air_lift_norm < hy0 * 0.72 {
                         base_lift_spd * 1.32
@@ -2610,15 +2709,40 @@ impl CharacterActor for DataCharacterActor {
                     let want_vy = clamp((goal_lift - self.air_lift_norm) * kp, -max_lift_spd, max_lift_spd);
                     self.air_vy = lerp(self.air_vy, want_vy, 1.0 - (-4.2 * dt).exp());
                     self.air_lift_norm = clamp(self.air_lift_norm + self.air_vy * dt, hover_target_support, hy1 + 0.18);
+                    if flare_to_perch {
+                        self.speed *= (-5.0 * dt).exp();
+                        let pull = 1.0 - (-6.5 * dt).exp();
+                        let prev_x = self.x;
+                        let prev_z = self.z;
+                        self.x = lerp(self.x, self.perch_target_x, pull);
+                        self.z = lerp(self.z, self.perch_target_z, pull);
+                        self.world_x += ((self.x - prev_x) * yard_w) / scale_px.max(1.0);
+                        self.world_z += ((self.z - prev_z) * yard_h * z_slope) / (scale_px * 0.8).max(1.0);
+                    }
                     let excess = self.air_lift_norm - hover_target_support;
-                    if !wants_flight && excess < 0.025 {
+                    let can_touchdown = !wants_flight && !approaching_perch && !wait_water;
+                    if can_touchdown
+                        && excess < 0.025
+                        && (self.active_perch_id.is_none() || perch_dist_norm < 0.04)
+                    {
                         self.speed *= (-6.0 * dt).exp();
-                        if hover_target_support > 0.0 && self.wing_fold_blend > 0.65 {
+                        if hover_target_support > 0.0
+                            && excess < 0.018
+                            && perch_dist_norm < 0.025
+                            && self.wing_fold_blend > 0.65
+                        {
                             self.support_lift_norm = hover_target_support;
                             self.air_lift_norm = 0.0;
                         }
                     }
-                    let want_fold = if !wants_flight && excess < 0.055 { 1.0 } else { 0.0 };
+                    let want_fold = if can_touchdown
+                        && excess < 0.055
+                        && (self.active_perch_id.is_none() || perch_dist_norm < 0.06)
+                    {
+                        1.0
+                    } else {
+                        0.0
+                    };
                     self.wing_fold_blend = lerp(self.wing_fold_blend, want_fold, 1.0 - (-5.5 * dt).exp());
                     let is_gliding = wants_flight && (self.air_vy < -glide_thr || (self.glide_blend > 0.5 && self.air_vy < 0.01));
                     self.glide_blend = lerp(
@@ -2760,6 +2884,21 @@ impl CharacterActor for DataCharacterActor {
         } else {
             None
         };
+        let min_row_clip = if self.spec.locomotion == LocomotionKind::Swim {
+            ctx.space.water_zone().and_then(|wz| {
+                if wz.mode == WaterMode::Front {
+                    let horizon_row = ((ctx.space.horizon_y() * ctx.viewport.rows as f64).round() as usize).max(2);
+                    let worst_z = (wz.shore_z + wz.shore_wave_amp * 1.35).min(0.88);
+                    let shore_row = (ctx.space.z_to_screen_y(worst_z, ctx.viewport.rows as f64).round() as usize)
+                        .clamp(horizon_row + 3, ctx.viewport.rows.saturating_sub(5));
+                    Some(shore_row as i64 + 1)
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
         let opts = SdfRenderOpts {
             jump_offset: if is_aqua { 0.0 } else { self.jump_offset },
             altitude_y: pose.altitude_y,
@@ -2770,6 +2909,7 @@ impl CharacterActor for DataCharacterActor {
             rx_span: self.spec.bounds.rx_span,
             ry_min: self.spec.bounds.ry_min,
             ry_span: self.spec.bounds.ry_span,
+            min_row_clip,
         };
         let vol = DataAnimalSdfVolume::prepare(
             Arc::clone(&self.spec),
