@@ -831,5 +831,36 @@ mod tests {
         let vp = crate::core::scene::Viewport::from_grid_and_env(100, 32);
         let bounds = engine.actors[2].bounds(&vp, engine.background.space());
         assert!(bounds.ground_y / vp.css_h < 0.50, "expected rabbit perched on stump (normY={})", bounds.ground_y / vp.css_h);
+
+        // Swim actor on a front-water shore stage stays vertically inside waterZone.depthRange ([0.60, 0.90])
+        let fish_json = r##"{
+  "schemaVersion": 1,
+  "id": "koi_smoke",
+  "label": { "en": "Koi" },
+  "locomotion": "swim",
+  "defaultVariant": "aka",
+  "rig": {
+    "pawY": 0.04,
+    "spine": { "hip": [-0.24, 0.42], "chest": [0.14, 0.44], "head": [0.3, 0.45] },
+    "swim": { "depthRange": [0.22, 0.82], "verticalSpeed": 0.22, "pitchGain": 1.8 }
+  },
+  "geometry": { "parts": [ { "space": "body", "shape": "capsule", "op": "union", "a": { "joint": "hip" }, "b": { "joint": "chest" }, "r": 0.14 } ] },
+  "materials": { "slots": [ { "name": "primary", "isPrimary": true }, { "name": "ink", "isInk": true } ] },
+  "variants": { "aka": { "label": { "en": "Aka" }, "palettes": { "day": { "primary": [230, 80, 40] } } } }
+}"##;
+        let mut reg_fish = CharacterRegistry::new();
+        register_animal_spec(&mut reg_fish, Arc::new(parse_animal_spec(&parse_json(fish_json).unwrap()).unwrap()));
+        let bg2 = bg_reg.create("shore_smoke", &BackgroundConfig::default()).unwrap();
+        let f0 = reg_fish.create("koi_smoke", 9, &CastItem { species: "koi_smoke".into(), x: 0.4, z: 0.72, behavior: Some("trot".into()), ..Default::default() }).unwrap();
+        let mut eng2 = SceneEngine::new(bg2, vec![f0], reg_fish);
+        let fb0 = eng2.actors[0].bounds(&vp, eng2.background.space());
+        let fy0 = fb0.ground_y / vp.css_h;
+        assert!(fy0 >= 0.58 && fy0 <= 0.92, "expected frame-0 fish clamped to shore water (normY={fy0})");
+        for _ in 0..20 {
+            eng2.step(0.05, 100, 32);
+        }
+        let fb1 = eng2.actors[0].bounds(&vp, eng2.background.space());
+        let fy1 = fb1.ground_y / vp.css_h;
+        assert!(fy1 >= 0.58 && fy1 <= 0.92, "expected stepped fish to stay in shore water (normY={fy1})");
     }
 }

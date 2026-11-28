@@ -570,6 +570,30 @@ impl DataCharacterActor {
         (false, false)
     }
 
+    fn resolve_swim_depth_range(&self, space: Option<&dyn SceneSpace>) -> (f64, f64) {
+        let (a0, a1) = self
+            .spec
+            .rig
+            .swim
+            .as_ref()
+            .map(|s| (s.depth_min, s.depth_max))
+            .unwrap_or((0.22, 0.82));
+        let wz_opt = space.and_then(|s| s.water_zone()).or(self.cached_water.as_ref());
+        if let Some(wz) = wz_opt {
+            let (w0, w1) = (wz.depth_range[0], wz.depth_range[1]);
+            if wz.mode == WaterMode::Front {
+                return (w0, w1);
+            }
+            let lo = a0.max(w0);
+            let hi = a1.min(w1);
+            if hi - lo >= 0.1 {
+                return (lo, hi);
+            }
+            return (w0, w1);
+        }
+        (a0, a1)
+    }
+
     fn compute_base_screen_y(&self, scale_px: f64, css_h: f64, space: &dyn SceneSpace) -> f64 {
         if self.spec.locomotion == LocomotionKind::Swim {
             let (bf, ba) = self
@@ -579,8 +603,10 @@ impl DataCharacterActor {
                 .as_ref()
                 .map(|s| (s.bob_freq, s.bob_amp))
                 .unwrap_or((1.6, 0.06));
+            let (dy0, dy1) = self.resolve_swim_depth_range(Some(space));
+            let y_norm = clamp(self.swim_y_norm, dy0, dy1);
             let bob = (self.time * bf).sin() * ba * scale_px * 0.25;
-            return self.swim_y_norm * css_h + bob;
+            return y_norm * css_h + bob;
         }
         let ground_y = space.z_to_screen_y(self.z, css_h) - self.support_lift_norm * css_h;
         if self.has_aquatic_mode() && self.swim_blend > 0.01 {
@@ -610,14 +636,7 @@ impl DataCharacterActor {
         let wz_opt = self.cached_water.clone();
         let (z_min, z_max) = self.resolve_terrain_z_bounds(None);
         if self.spec.locomotion == LocomotionKind::Swim {
-            let (dy0, dy1) = self
-                .spec
-                .rig
-                .swim
-                .as_ref()
-                .map(|s| (s.depth_min, s.depth_max))
-                .or_else(|| wz_opt.as_ref().map(|w| (w.depth_range[0], w.depth_range[1])))
-                .unwrap_or((0.22, 0.82));
+            let (dy0, dy1) = self.resolve_swim_depth_range(None);
             for attempt in 0..6 {
                 let cand = dy0 + self.next_rand() * (dy1 - dy0).max(0.05);
                 if (cand - self.swim_y_norm).abs() >= 0.16 || attempt == 5 {
@@ -1575,15 +1594,9 @@ impl CharacterActor for DataCharacterActor {
                 self.wing_fold_blend = 1.0;
             }
         } else if self.spec.locomotion == LocomotionKind::Swim {
-            let (dy0, dy1) = self
-                .spec
-                .rig
-                .swim
-                .as_ref()
-                .map(|s| (s.depth_min, s.depth_max))
-                .unwrap_or((0.22, 0.82));
+            let (dy0, dy1) = self.resolve_swim_depth_range(None);
             if self.behavior == "nap" {
-                self.swim_y_norm = (dy1 - 0.04).min(0.72);
+                self.swim_y_norm = clamp(dy1 - 0.05, dy0, dy1);
             } else {
                 self.swim_y_norm = clamp(self.swim_y_norm, dy0, dy1);
             }
@@ -1793,7 +1806,11 @@ impl CharacterActor for DataCharacterActor {
             }
             let in_w_now = space.is_point_in_water(self.x, self.z, self.time);
             self.prev_in_water = in_w_now;
-            if self.has_aquatic_mode() {
+            if self.spec.locomotion == LocomotionKind::Swim {
+                let (dy0, dy1) = self.resolve_swim_depth_range(Some(space));
+                self.swim_y_norm = clamp(self.swim_y_norm, dy0, dy1);
+                self.target_swim_y = clamp(self.target_swim_y, dy0, dy1);
+            } else if self.has_aquatic_mode() {
                 self.swim_blend = if in_w_now { 1.0 } else { 0.0 };
                 if let Some(wz) = &self.cached_water {
                     if wz.mode == WaterMode::All {
@@ -2511,9 +2528,9 @@ impl CharacterActor for DataCharacterActor {
 
         if self.spec.locomotion == LocomotionKind::Swim {
             if let Some(sw) = &self.spec.rig.swim {
-                let (dy0, dy1) = (sw.depth_min, sw.depth_max);
+                let (dy0, dy1) = self.resolve_swim_depth_range(Some(space));
                 let mut goal_y = if self.behavior == "nap" {
-                    (dy1 - 0.04).min(0.72)
+                    clamp(dy1 - 0.05, dy0, dy1)
                 } else {
                     clamp(self.target_swim_y, dy0, dy1)
                 };

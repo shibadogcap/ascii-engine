@@ -360,11 +360,24 @@ export class DataCharacterActor implements CharacterActor {
     return candidates[Math.floor(this.rng() * poolSize)] ?? candidates[0];
   }
 
+  private resolveSwimDepthRange(space?: SceneSpace | null): [number, number] {
+    const [a0, a1] = this.spec.rig.swim?.depthRange ?? [0.22, 0.82];
+    const wz = space?.waterZone ?? this.lastSpace?.waterZone;
+    if (!wz) return [a0, a1];
+    const [w0, w1] = wz.depthRange ?? [Math.max(0.16, wz.surfaceY + 0.04), 0.9];
+    if (wz.mode === "front") return [w0, w1];
+    const lo = Math.max(a0, w0);
+    const hi = Math.min(a1, w1);
+    return hi - lo >= 0.1 ? [lo, hi] : [w0, w1];
+  }
+
   private computeBaseScreenY(scalePx: number, cssH: number, space: SceneSpace): number {
     if (this.spec.locomotion === "swim") {
       const sw = this.spec.rig.swim;
+      const [dy0, dy1] = this.resolveSwimDepthRange(space);
+      const yNorm = clamp(this.swimYNorm, dy0, dy1);
       const bob = Math.sin(this.time * (sw?.bobFreq ?? 1.6)) * (sw?.bobAmp ?? 0.06) * scalePx * 0.25;
-      return this.swimYNorm * cssH + bob;
+      return yNorm * cssH + bob;
     }
     const groundY = space.zToScreenY(this.z, cssH) - this.supportLiftNorm * cssH;
     if (this.hasAquaticMode() && this.swimBlend > 0.01) {
@@ -463,9 +476,9 @@ export class DataCharacterActor implements CharacterActor {
         this.wingFoldBlend = 1;
       }
     } else if (this.spec.locomotion === "swim") {
-      const [dy0, dy1] = this.spec.rig.swim?.depthRange ?? [0.22, 0.82];
+      const [dy0, dy1] = this.resolveSwimDepthRange(this.lastSpace);
       if (this.behavior === "nap") {
-        this.swimYNorm = Math.min(dy1 - 0.04, 0.72);
+        this.swimYNorm = clamp(dy1 - 0.05, dy0, dy1);
       } else {
         this.swimYNorm = clamp(this.swimYNorm, dy0, dy1);
       }
@@ -585,7 +598,7 @@ export class DataCharacterActor implements CharacterActor {
     const [zMin, zMax] = sp ? this.resolveTerrainZBounds(sp) : [0.1, 0.9];
 
     if (this.spec.locomotion === "swim") {
-      const [dy0, dy1] = this.spec.rig.swim?.depthRange ?? wz?.depthRange ?? [0.22, 0.82];
+      const [dy0, dy1] = this.resolveSwimDepthRange(sp);
       for (let attempt = 0; attempt < 6; attempt++) {
         const candY = dy0 + this.rng() * Math.max(0.05, dy1 - dy0);
         if (Math.abs(candY - this.swimYNorm) >= 0.16 || attempt === 5) {
@@ -843,7 +856,11 @@ export class DataCharacterActor implements CharacterActor {
         ? space.isPointInWater(this.x, this.z, this.time)
         : wz?.mode === "all";
       this.prevInWater = inWaterNow;
-      if (this.hasAquaticMode()) {
+      if (this.spec.locomotion === "swim") {
+        const [dy0, dy1] = this.resolveSwimDepthRange(space);
+        this.swimYNorm = clamp(this.swimYNorm, dy0, dy1);
+        this.targetSwimY = clamp(this.targetSwimY, dy0, dy1);
+      } else if (this.hasAquaticMode()) {
         this.swimBlend = inWaterNow ? 1 : 0;
         if (wz?.mode === "all") {
           const [dy0, dy1] = wz.depthRange ?? [0.22, 0.8];
@@ -1489,10 +1506,10 @@ export class DataCharacterActor implements CharacterActor {
     const swimSpec = this.spec.rig.swim;
     const aqSpec = this.spec.rig.aquatic;
     if (this.spec.locomotion === "swim" && swimSpec) {
-      const [dy0, dy1] = swimSpec.depthRange ?? wz?.depthRange ?? [0.22, 0.82];
+      const [dy0, dy1] = this.resolveSwimDepthRange(space);
       let goalY =
         this.behavior === "nap"
-          ? Math.min(dy1 - 0.04, 0.72)
+          ? clamp(dy1 - 0.05, dy0, dy1)
           : clamp(this.targetSwimY, dy0, dy1);
       if (ball && ball.active && this.ballPhase !== "idle") {
         goalY = clamp(space.zToScreenY(ball.z, height) / Math.max(1, height), dy0, dy1);
