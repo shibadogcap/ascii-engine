@@ -1,0 +1,1413 @@
+import type {
+  BackgroundRenderContext,
+  BackgroundUpdateContext,
+  SceneBackground,
+} from "../core/background";
+import { clamp, lerpRgb, parseColorCss, type RGB } from "../core/math";
+import {
+  createPerspectiveGroundSpace,
+  type DayPhase,
+  type SceneLighting,
+  type SceneSpace,
+} from "../core/scene";
+import { sampleSculptGlyph } from "../core/shapeVectors";
+import {
+  type BackgroundStyle,
+  computeSkyAstronomy,
+  type GeoLocation,
+  resolveTheme,
+  resolveTimeInput,
+  type ResolvedTheme,
+  type SceneTheme,
+  type SkyAstronomy,
+  TOKYO_LOCATION,
+} from "../env/astronomy";
+import {
+  fetchLocationWeather,
+  type LocationWeatherForecast,
+  makeManualWeather,
+  type WeatherKind,
+  type WeatherOption,
+  type WeatherSnapshot,
+} from "../env/weather";
+import type {
+  BackgroundSpecV1,
+  BackgroundThemeColorsSpec,
+  HillCurveSpec,
+  ResolvedPaletteRgb,
+  RgbTuple,
+} from "./types";
+
+const THEME_FADE_SEC = 2.4;
+
+const PRESET_LOCAL_MINUTES: Record<Exclude<ResolvedTheme, "light">, number> = {
+  morning: 6 * 60 + 35,
+  day: 12 * 60 + 15,
+  sunset: 16 * 60 + 20,
+  night: 21 * 60,
+};
+
+const SKY_BAYER_4X4 = [
+  0, 8, 2, 10,
+  12, 4, 14, 6,
+  3, 11, 1, 9,
+  15, 7, 13, 5,
+].map((v) => v / 16 - 0.5);
+
+const SKY_WASH_RAMP = " .':;-~=";
+
+interface StarState {
+  x: number;
+  y: number;
+  phase: number;
+  bright: number;
+}
+
+interface FireflyState {
+  x: number;
+  y: number;
+  phase: number;
+  speed: number;
+}
+
+interface SpeckState {
+  x: number;
+  z: number;
+  ch: string;
+}
+
+interface SnowPatchState {
+  x: number;
+  z: number;
+  age: number;
+  holdDur: number;
+  meltDur: number;
+  ch: string;
+}
+
+interface RainRippleState {
+  x: number;
+  z: number;
+  age: number;
+  maxAge: number;
+}
+
+function toRgb(t: RgbTuple | undefined, fallback: RGB): RGB {
+  return t ? { r: t[0], g: t[1], b: t[2] } : fallback;
+}
+
+function tintHex(hex: string, tint: RGB, ratio: number): string {
+  const c = lerpRgb(parseColorCss(hex), tint, ratio);
+  const h = (n: number) => n.toString(16).padStart(2, "0");
+  return `#${h(c.r)}${h(c.g)}${h(c.b)}`;
+}
+
+function normalizeThemeColors(daySpec: BackgroundThemeColorsSpec, src?: BackgroundThemeColorsSpec, themeKey?: ResolvedTheme): ResolvedPaletteRgb {
+  const s = src ?? daySpec;
+  const isDerivedNight = !src && themeKey === "night";
+  const isDerivedSunset = !src && themeKey === "sunset";
+
+  const baseInk = toRgb(s.monoInk, { r: 28, g: 36, b: 46 });
+  let bg = s.background;
+  let isDark = s.isDark;
+  let monoInk = baseInk;
+  if (isDerivedNight) {
+    bg = "#0b101b";
+    isDark = true;
+    monoInk = { r: 224, g: 230, b: 242 };
+  } else if (isDerivedSunset) {
+    bg = tintHex(daySpec.background, { r: 240, g: 130, b: 78 }, 0.25);
+  }
+
+  const skyTop = toRgb(s.skyTop, isDark ? { r: 30, g: 42, b: 72 } : { r: 80, g: 140, b: 200 });
+  const skyMid = toRgb(s.skyMid, lerpRgb(skyTop, { r: 140, g: 170, b: 200 }, 0.5));
+  const skyHorizon = toRgb(s.skyHorizon, skyMid);
+
+  return {
+    isDark,
+    background: bg,
+    skyTop: isDerivedNight ? lerpRgb(skyTop, { r: 18, g: 26, b: 54 }, 0.55) : skyTop,
+    skyMid: isDerivedNight ? lerpRgb(skyMid, { r: 26, g: 40, b: 76 }, 0.55) : skyMid,
+    skyHorizon: isDerivedSunset ? lerpRgb(skyHorizon, { r: 240, g: 136, b: 78 }, 0.45) : skyHorizon,
+    lightDir: s.lightDir ?? (isDark ? [-0.46, 0.68, 0.56] : [-0.34, 0.78, 0.52]),
+    rimColor: toRgb(s.rimColor, isDark ? { r: 174, g: 208, b: 248 } : { r: 255, g: 250, b: 238 }),
+    rimStrength: s.rimStrength ?? (isDark ? 0.45 : 0.22),
+    monoInk,
+    monoMid: toRgb(s.monoMid, lerpRgb(monoInk, skyTop, 0.45)),
+    monoMuted: toRgb(s.monoMuted, lerpRgb(monoInk, skyMid, 0.65)),
+    monoAccent: toRgb(s.monoAccent, { r: 200, g: 120, b: 64 }),
+    cloudLight: toRgb(s.cloudLight, { r: 200, g: 215, b: 228 }),
+    cloudShade: toRgb(s.cloudShade, { r: 120, g: 150, b: 184 }),
+    celestial: toRgb(s.celestial, isDark ? { r: 244, g: 242, b: 222 } : { r: 234, g: 188, b: 72 }),
+    celestialGlow: toRgb(s.celestialGlow, { r: 190, g: 180, b: 140 }),
+    accentFar: toRgb(s.accentFar, { r: 128, g: 166, b: 188 }),
+    accentNear: toRgb(s.accentNear, { r: 104, g: 148, b: 114 }),
+    ground: toRgb(s.ground, { r: 144, g: 164, b: 138 }),
+    mote: toRgb(s.mote, { r: 228, g: 196, b: 140 }),
+    shadow: toRgb(s.shadow, isDark ? { r: 4, g: 6, b: 12 } : { r: 134, g: 148, b: 138 }),
+    ball: toRgb(s.ball, isDark ? { r: 236, g: 166, b: 92 } : { r: 192, g: 76, b: 52 }),
+  };
+}
+
+function blendPalettes(a: ResolvedPaletteRgb, b: ResolvedPaletteRgb, rawT: number): ResolvedPaletteRgb {
+  const t = clamp(rawT, 0, 1);
+  if (t <= 0) return a;
+  if (t >= 1) return b;
+  const bg = lerpRgb(parseColorCss(a.background), parseColorCss(b.background), t);
+  return {
+    isDark: t < 0.5 ? a.isDark : b.isDark,
+    background: `rgb(${bg.r},${bg.g},${bg.b})`,
+    skyTop: lerpRgb(a.skyTop, b.skyTop, t),
+    skyMid: lerpRgb(a.skyMid, b.skyMid, t),
+    skyHorizon: lerpRgb(a.skyHorizon, b.skyHorizon, t),
+    lightDir: [
+      a.lightDir[0] + (b.lightDir[0] - a.lightDir[0]) * t,
+      a.lightDir[1] + (b.lightDir[1] - a.lightDir[1]) * t,
+      a.lightDir[2] + (b.lightDir[2] - a.lightDir[2]) * t,
+    ],
+    rimColor: lerpRgb(a.rimColor, b.rimColor, t),
+    rimStrength: a.rimStrength + (b.rimStrength - a.rimStrength) * t,
+    monoInk: lerpRgb(a.monoInk, b.monoInk, t),
+    monoMid: lerpRgb(a.monoMid, b.monoMid, t),
+    monoMuted: lerpRgb(a.monoMuted, b.monoMuted, t),
+    monoAccent: lerpRgb(a.monoAccent, b.monoAccent, t),
+    cloudLight: lerpRgb(a.cloudLight, b.cloudLight, t),
+    cloudShade: lerpRgb(a.cloudShade, b.cloudShade, t),
+    celestial: lerpRgb(a.celestial, b.celestial, t),
+    celestialGlow: lerpRgb(a.celestialGlow, b.celestialGlow, t),
+    accentFar: lerpRgb(a.accentFar, b.accentFar, t),
+    accentNear: lerpRgb(a.accentNear, b.accentNear, t),
+    ground: lerpRgb(a.ground, b.ground, t),
+    mote: lerpRgb(a.mote, b.mote, t),
+    shadow: lerpRgb(a.shadow, b.shadow, t),
+    ball: lerpRgb(a.ball, b.ball, t),
+  };
+}
+
+function hashCell(x: number, y: number): number {
+  let h = Math.imul(x + 1, 374761393) + Math.imul(y + 1, 668265263);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+function cloudDensity(nx: number, ny: number, t: number, stretchX: number): number {
+  const x1 = nx * stretchX - t * 0.014;
+  const y1 = ny * 4.4;
+  const n1 = Math.sin(x1 * 1.9 + Math.cos(y1 * 1.25)) * Math.cos(y1 * 1.45 - x1 * 0.6);
+  const n2 = Math.sin(x1 * 4.3 + y1 * 2.1 + 1.4) * 0.45;
+  const n3 = Math.cos(x1 * 8.1 - y1 * 3.8 + 0.7) * 0.2;
+  return (n1 + n2 + n3) * 0.48 + 0.38;
+}
+
+function sampleSkyWashGlyph(density: number, col: number, row: number): string {
+  const bayer = SKY_BAYER_4X4[((row & 3) << 2) | (col & 3)];
+  const h = (((col * 73856093) ^ (row * 19349663)) & 15) / 16 - 0.5;
+  const maxIdx = SKY_WASH_RAMP.length - 1;
+  const idx = Math.round(density * maxIdx + bayer * 0.68 + h * 0.42);
+  if (idx <= 0) return " ";
+  return idx >= maxIdx ? SKY_WASH_RAMP[maxIdx] : SKY_WASH_RAMP[idx];
+}
+
+function sampleSkyRowColor(pal: ResolvedPaletteRgb, ny: number): RGB {
+  if (ny < 0.5) return lerpRgb(pal.skyTop, pal.skyMid, ny * 2);
+  return lerpRgb(pal.skyMid, pal.skyHorizon, (ny - 0.5) * 2);
+}
+
+function resolveColorSlot(pal: ResolvedPaletteRgb, slot?: string): RGB {
+  switch (slot) {
+    case "skyTop":
+      return pal.skyTop;
+    case "skyMid":
+      return pal.skyMid;
+    case "skyHorizon":
+      return pal.skyHorizon;
+    case "monoInk":
+      return pal.monoInk;
+    case "monoMid":
+      return pal.monoMid;
+    case "monoMuted":
+      return pal.monoMuted;
+    case "monoAccent":
+      return pal.monoAccent;
+    case "cloudLight":
+      return pal.cloudLight;
+    case "cloudShade":
+      return pal.cloudShade;
+    case "celestial":
+      return pal.celestial;
+    case "celestialGlow":
+      return pal.celestialGlow;
+    case "accentFar":
+      return pal.accentFar;
+    case "accentNear":
+      return pal.accentNear;
+    case "ground":
+      return pal.ground;
+    case "mote":
+      return pal.mote;
+    default:
+      return pal.ground;
+  }
+}
+
+export interface DataBackgroundOptions {
+  theme?: SceneTheme;
+  time?: Date | string | number;
+  location?: GeoLocation;
+  weather?: WeatherOption;
+  bgStyle?: BackgroundStyle;
+  environment?: boolean;
+  still?: boolean;
+}
+
+export class DataSceneBackground implements SceneBackground {
+  readonly spec: BackgroundSpecV1;
+  readonly id: string;
+
+  private readonly space: SceneSpace;
+  private readonly palettes: Record<ResolvedTheme, ResolvedPaletteRgb>;
+  private location: GeoLocation;
+  private fixedTime: Date | null = null;
+  private astronomy: SkyAstronomy;
+  private lastAstroRefreshMs = 0;
+
+  private weatherOption: WeatherOption;
+  private liveForecast: LocationWeatherForecast | null = null;
+  private weatherSnapshot: WeatherSnapshot;
+
+  private themeOption: SceneTheme;
+  private resolvedTheme: ResolvedTheme;
+  private fadeFromTheme: ResolvedTheme;
+  private fadeToTheme: ResolvedTheme;
+  private fadeFromPalette: ResolvedPaletteRgb;
+  private fadeToPalette: ResolvedPaletteRgb;
+  private activePalette: ResolvedPaletteRgb;
+  private fadeProgress = 1;
+  private easedFade = 1;
+
+  private bgStyle: BackgroundStyle;
+  private still: boolean;
+  private destroyed = false;
+
+  private stars: StarState[] = [];
+  private fireflies: FireflyState[] = [];
+  private specks: SpeckState[] = [];
+  private snowPatches: SnowPatchState[] = [];
+  private snowSpawnTimer = 0.15;
+  private rainRipples: RainRippleState[] = [];
+  private rippleSpawnTimer = 0.2;
+  private shootTimer = 4.5;
+  private shootX = 0.72;
+  private shootY = 0.08;
+  private shootLife = -1;
+
+  constructor(
+    spec: BackgroundSpecV1,
+    options: DataBackgroundOptions = {},
+    rng: () => number = () => 0.5,
+  ) {
+    this.spec = spec;
+    this.id = spec.id;
+    this.space = createPerspectiveGroundSpace({
+      kind: spec.space.kind,
+      horizonY: spec.space.horizonY,
+      floorBottomY: spec.space.floorBottomY,
+      perspectivePow: spec.space.perspPow,
+      scaleRange: spec.space.scaleRange,
+    });
+
+    const daySpec = spec.themes.day;
+    this.palettes = {
+      morning: normalizeThemeColors(daySpec, spec.themes.morning, "morning"),
+      day: normalizeThemeColors(daySpec, daySpec, "day"),
+      sunset: normalizeThemeColors(daySpec, spec.themes.sunset, "sunset"),
+      night: normalizeThemeColors(daySpec, spec.themes.night, "night"),
+      light: normalizeThemeColors(daySpec, spec.themes.light, "light"),
+    };
+
+    const astroCfg = spec.astronomy;
+    this.location = options.location ?? {
+      lat: astroCfg?.defaultLat ?? TOKYO_LOCATION.lat,
+      lon: astroCfg?.defaultLon ?? TOKYO_LOCATION.lon,
+      tzOffsetMin: astroCfg?.defaultTzOffsetMin ?? TOKYO_LOCATION.tzOffsetMin,
+      label: astroCfg?.locationLabel ?? TOKYO_LOCATION.label,
+    };
+
+    this.fixedTime =
+      options.time !== undefined ? resolveTimeInput(options.time, this.location) : null;
+    this.themeOption = options.theme ?? spec.defaultTheme ?? "auto";
+    this.weatherOption = options.weather ?? spec.weather?.default ?? "clear";
+    this.weatherSnapshot =
+      this.weatherOption === "auto"
+        ? makeManualWeather("clear", "fallback")
+        : makeManualWeather(this.weatherOption, "manual");
+    this.still = options.still ?? false;
+    const envEnabled = options.environment ?? true;
+    this.bgStyle = options.bgStyle ?? (envEnabled ? "scenic" : "none");
+
+    this.astronomy = computeSkyAstronomy(new Date(), this.location);
+    this.resolvedTheme = resolveTheme(
+      !astroCfg?.enabled && this.themeOption === "auto" ? "day" : this.themeOption,
+    );
+    this.fadeFromTheme = this.resolvedTheme;
+    this.fadeToTheme = this.resolvedTheme;
+    this.activePalette = this.palettes[this.resolvedTheme];
+    this.fadeFromPalette = this.activePalette;
+    this.fadeToPalette = this.activePalette;
+    this.syncAstronomyAndTheme(true, true);
+
+    for (let i = 0; i < 42; i++) {
+      this.stars.push({
+        x: rng(),
+        y: rng() * 0.44,
+        phase: rng() * Math.PI * 2,
+        bright: 0.35 + rng() * 0.65,
+      });
+    }
+    for (let i = 0; i < 24; i++) {
+      this.fireflies.push({
+        x: 0.06 + rng() * 0.88,
+        y: 0.25 + rng() * 0.58,
+        phase: rng() * Math.PI * 2,
+        speed: 0.4 + rng() * 0.65,
+      });
+    }
+    for (let i = 0; i < 28; i++) {
+      this.specks.push({
+        x: 0.04 + rng() * 0.92,
+        z: 0.04 + rng() * 0.92,
+        ch: rng() > 0.35 ? "." : ",",
+      });
+    }
+
+    if (spec.weather?.enabled && this.weatherOption === "auto" && typeof fetch === "function") {
+      void this.refreshWeather();
+    }
+  }
+
+  getDayPhase(): DayPhase {
+    return this.resolvedTheme === "light"
+      ? this.astronomy.autoTheme
+      : this.resolvedTheme;
+  }
+
+  getSpace(): SceneSpace {
+    return this.space;
+  }
+
+  getLighting(): SceneLighting {
+    const pal = this.activePalette;
+    const lightDir =
+      this.spec.astronomy?.enabled && this.resolvedTheme !== "light"
+        ? this.astronomy.lightDir
+        : pal.lightDir;
+    return {
+      isDark: pal.isDark,
+      background: pal.background,
+      lightDir,
+      rimColor: pal.rimColor,
+      rimStrength: pal.rimStrength,
+      monoInk: pal.monoInk,
+      monoMid: pal.monoMid,
+      monoMuted: pal.monoMuted,
+      monoAccent: pal.monoAccent,
+      shadow: pal.shadow,
+      ball: pal.ball,
+      themeId: this.resolvedTheme,
+      themeBlend: {
+        from: this.fadeFromTheme,
+        to: this.fadeToTheme,
+        t: this.easedFade,
+      },
+    };
+  }
+
+  private transitionToTheme(
+    nextTheme: ResolvedTheme,
+    immediate = false,
+    onDayPhaseTransition?: (prev: DayPhase, next: DayPhase) => void,
+  ): void {
+    const prevTheme = this.resolvedTheme;
+    const prevPhase = this.getDayPhase();
+    this.resolvedTheme = nextTheme;
+    const targetPal = this.palettes[nextTheme];
+
+    if (immediate || this.still) {
+      this.fadeFromTheme = nextTheme;
+      this.fadeToTheme = nextTheme;
+      this.fadeFromPalette = targetPal;
+      this.fadeToPalette = targetPal;
+      this.activePalette = targetPal;
+      this.fadeProgress = 1;
+      this.easedFade = 1;
+      return;
+    }
+    if (prevTheme === nextTheme) return;
+
+    this.fadeFromTheme = prevTheme;
+    this.fadeToTheme = nextTheme;
+    this.fadeFromPalette = this.activePalette;
+    this.fadeToPalette = targetPal;
+    this.fadeProgress = 0;
+    this.easedFade = 0;
+
+    const nextPhase = this.getDayPhase();
+    if (prevPhase !== nextPhase && onDayPhaseTransition) {
+      onDayPhaseTransition(prevPhase, nextPhase);
+    }
+  }
+
+  syncAstronomyAndTheme(
+    force = false,
+    immediate = false,
+    onDayPhaseTransition?: (prev: DayPhase, next: DayPhase) => void,
+  ): void {
+    const nowMs = Date.now();
+    if (!force && (this.fixedTime !== null || nowMs - this.lastAstroRefreshMs < 2000)) {
+      return;
+    }
+    this.lastAstroRefreshMs = nowMs;
+
+    let targetDate: Date;
+    if (this.fixedTime !== null) {
+      targetDate = this.fixedTime;
+    } else if (this.themeOption === "auto" || this.themeOption === "light") {
+      targetDate = new Date(nowMs);
+    } else {
+      const presetKey = this.themeOption === "dark" ? "night" : this.themeOption;
+      targetDate = resolveTimeInput(
+        PRESET_LOCAL_MINUTES[presetKey],
+        this.location,
+        new Date(nowMs),
+      );
+    }
+
+    this.astronomy = computeSkyAstronomy(targetDate, this.location);
+    const nextTheme: ResolvedTheme =
+      this.themeOption === "auto"
+        ? this.spec.astronomy?.enabled
+          ? this.astronomy.autoTheme
+          : resolveTheme("auto")
+        : resolveTheme(this.themeOption);
+    this.transitionToTheme(nextTheme, immediate, onDayPhaseTransition);
+    this.syncWeatherSnapshot();
+  }
+
+  private syncWeatherSnapshot(): void {
+    if (!this.spec.weather?.enabled) {
+      this.weatherSnapshot = makeManualWeather("clear", "manual");
+      return;
+    }
+    if (this.weatherOption !== "auto") {
+      this.weatherSnapshot = makeManualWeather(this.weatherOption, "manual");
+      return;
+    }
+    if (!this.liveForecast) {
+      this.weatherSnapshot = makeManualWeather("clear", "fallback");
+      return;
+    }
+    if (this.fixedTime !== null) {
+      const hr = this.astronomy.localHours;
+      this.weatherSnapshot = this.liveForecast.hourly[hr] ?? this.liveForecast.current;
+    } else {
+      this.weatherSnapshot = this.liveForecast.current;
+    }
+  }
+
+  setTheme(theme: SceneTheme): void {
+    this.themeOption = theme;
+    if (theme !== "auto" && theme !== "light") this.fixedTime = null;
+    this.syncAstronomyAndTheme(true);
+  }
+
+  onSystemThemeChange(): boolean {
+    if (this.themeOption === "auto") {
+      this.syncAstronomyAndTheme(true);
+      return true;
+    }
+    return false;
+  }
+
+  setTime(time: Date | string | number | null): void {
+    this.fixedTime =
+      time === null
+        ? null
+        : resolveTimeInput(time, this.location, this.fixedTime ?? new Date());
+    if (this.themeOption !== "light") this.themeOption = "auto";
+    this.syncAstronomyAndTheme(true);
+  }
+
+  getAstronomy(): SkyAstronomy {
+    return this.astronomy;
+  }
+
+  setWeather(weather: WeatherOption): void {
+    this.weatherOption = weather;
+    this.syncWeatherSnapshot();
+    if (
+      this.spec.weather?.enabled &&
+      weather === "auto" &&
+      !this.liveForecast &&
+      typeof fetch === "function"
+    ) {
+      void this.refreshWeather();
+    }
+  }
+
+  getWeather(): WeatherSnapshot {
+    return this.weatherSnapshot;
+  }
+
+  async refreshWeather(): Promise<WeatherSnapshot> {
+    if (!this.spec.weather?.enabled) return this.weatherSnapshot;
+    try {
+      const forecast = await fetchLocationWeather(this.location);
+      if (!this.destroyed) {
+        this.liveForecast = forecast;
+        this.syncWeatherSnapshot();
+      }
+    } catch {
+      // Offline / blocked network fallback
+    }
+    return this.weatherSnapshot;
+  }
+
+  setBgStyle(style: BackgroundStyle): void {
+    this.bgStyle = style;
+  }
+
+  getBgStyle(): BackgroundStyle {
+    return this.bgStyle;
+  }
+
+  update(ctx: BackgroundUpdateContext): void {
+    this.still = ctx.still;
+    this.syncAstronomyAndTheme(false, false, ctx.onDayPhaseTransition);
+
+    if (ctx.dt > 0) {
+      if (this.fadeProgress < 1) {
+        this.fadeProgress = Math.min(1, this.fadeProgress + ctx.dt / THEME_FADE_SEC);
+        const t = this.fadeProgress;
+        this.easedFade = t * t * (3 - 2 * t);
+        this.activePalette = blendPalettes(
+          this.fadeFromPalette,
+          this.fadeToPalette,
+          this.easedFade,
+        );
+        if (this.fadeProgress >= 1) {
+          this.activePalette = this.fadeToPalette;
+          this.fadeFromPalette = this.fadeToPalette;
+          this.fadeFromTheme = this.fadeToTheme;
+          this.easedFade = 1;
+        }
+      }
+
+      const wKind: WeatherKind = this.weatherSnapshot.kind;
+      if (this.shootLife >= 0) {
+        this.shootLife += ctx.dt;
+        if (this.shootLife > 0.85) {
+          this.shootLife = -1;
+          this.shootTimer = 9.0 + ctx.rng() * 10.0;
+        }
+      } else {
+        this.shootTimer -= ctx.dt;
+        if (this.shootTimer <= 0) {
+          this.shootX = 0.28 + ctx.rng() * 0.56;
+          this.shootY = 0.04 + ctx.rng() * 0.18;
+          this.shootLife = 0;
+        }
+      }
+
+      if (this.spec.weather?.enabled) {
+        if (wKind === "snow") {
+          this.snowSpawnTimer -= ctx.dt;
+          if (this.snowSpawnTimer <= 0 && this.snowPatches.length < 68) {
+            this.snowSpawnTimer = 0.16 + ctx.rng() * 0.22;
+            this.snowPatches.push({
+              x: 0.03 + ctx.rng() * 0.94,
+              z: 0.04 + ctx.rng() * 0.92,
+              age: 0,
+              holdDur: 4.0 + ctx.rng() * 4.2,
+              meltDur: 2.5 + ctx.rng() * 2.2,
+              ch: ctx.rng() > 0.55 ? "*" : ctx.rng() > 0.25 ? "+" : "o",
+            });
+          }
+        }
+        const meltRate = wKind === "rain" ? 2.2 : wKind === "clear" ? 1.35 : 1.0;
+        for (let i = this.snowPatches.length - 1; i >= 0; i--) {
+          const p = this.snowPatches[i];
+          p.age += ctx.dt * (p.age >= p.holdDur ? meltRate : wKind === "snow" ? 1.0 : 1.4);
+          if (p.age >= p.holdDur + p.meltDur) this.snowPatches.splice(i, 1);
+        }
+
+        if (wKind === "rain") {
+          this.rippleSpawnTimer -= ctx.dt;
+          if (this.rippleSpawnTimer <= 0 && this.rainRipples.length < 10) {
+            this.rippleSpawnTimer = 0.22 + ctx.rng() * 0.34;
+            this.rainRipples.push({
+              x: 0.05 + ctx.rng() * 0.9,
+              z: 0.08 + ctx.rng() * 0.86,
+              age: 0,
+              maxAge: 0.48 + ctx.rng() * 0.22,
+            });
+          }
+        }
+        for (let i = this.rainRipples.length - 1; i >= 0; i--) {
+          const r = this.rainRipples[i];
+          r.age += ctx.dt;
+          if (r.age >= r.maxAge) this.rainRipples.splice(i, 1);
+        }
+      }
+    }
+  }
+
+  render(ctx: BackgroundRenderContext): void {
+    if (this.bgStyle === "none") return;
+
+    const { writeCell, viewport, elapsed } = ctx;
+    const { cols, rows } = viewport;
+    const theme = this.resolvedTheme;
+    const pal = this.activePalette;
+    const astro = this.astronomy;
+    const weather = this.weatherSnapshot;
+    const horizonY = this.space.horizonY;
+    const horizonRow = Math.max(4, Math.min(rows - 4, Math.round(rows * horizonY)));
+    const aspect = (cols * 0.58) / Math.max(1, rows);
+
+    if (this.bgStyle === "minimal") {
+      if (this.spec.layers.length > 0 && theme !== "light") {
+        for (let row = 0; row < horizonRow; row++) {
+          const ny = row / Math.max(1, horizonRow - 1);
+          const rowRgb = sampleSkyRowColor(pal, ny);
+          const d =
+            theme === "day"
+              ? (1 - ny) * 0.24
+              : theme === "sunset"
+                ? ny * 0.3
+                : theme === "morning"
+                  ? ny > 0.55
+                    ? (ny - 0.55) * 0.55
+                    : (0.55 - ny) * 0.28
+                  : ny * 0.14;
+          if (d < 0.04) continue;
+          for (let col = 0; col < cols; col++) {
+            const ch = sampleSkyWashGlyph(d, col, row);
+            if (ch !== " ") writeCell(col, row, ch, rowRgb.r, rowRgb.g, rowRgb.b, 99.5);
+          }
+        }
+      }
+      const hc = pal.ground;
+      for (let col = 2; col < cols - 2; col += 3) {
+        writeCell(col, horizonRow, "-", hc.r, hc.g, hc.b, 97);
+      }
+      if (this.spec.layers.length > 0) {
+        for (const sp of this.specks) {
+          const col = Math.floor(sp.x * cols);
+          const row = Math.floor((horizonY + sp.z * (0.88 - horizonY)) * rows);
+          writeCell(col, row, sp.ch, hc.r, hc.g, hc.b, 96);
+        }
+      }
+      return;
+    }
+
+    if (this.bgStyle === "line") {
+      if (this.spec.layers.length === 0) {
+        const c = pal.monoMuted;
+        for (let col = 2; col < cols - 2; col += 3) {
+          writeCell(col, horizonRow, "-", c.r, c.g, c.b, 97);
+        }
+        return;
+      }
+      const ink = pal.monoMuted;
+      const mid = pal.monoMid;
+      const drawWireBody = (cx: number, cy: number, rad: number, isMoon: boolean) => {
+        const minC = Math.max(1, Math.floor((cx - (rad + 0.02) / aspect) * cols));
+        const maxC = Math.min(cols - 2, Math.ceil((cx + (rad + 0.02) / aspect) * cols));
+        const minR = Math.max(1, Math.floor((cy - rad - 0.02) * rows));
+        const maxR = Math.min(horizonRow - 1, Math.ceil((cy + rad + 0.02) * rows));
+        const ringHalf = 0.55 / Math.max(12, rows);
+        const elong = astro.moonPhase * Math.PI * 2;
+        for (let row = minR; row <= maxR; row++) {
+          const dy = (row + 0.5) / rows - cy;
+          for (let col = minC; col <= maxC; col++) {
+            const dx = ((col + 0.5) / cols - cx) * aspect;
+            const dist = Math.hypot(dx, dy);
+            if (Math.abs(dist - rad) > ringHalf) continue;
+            if (isMoon) {
+              const nx = dx / rad;
+              const nz = Math.sqrt(Math.max(0, 1 - nx * nx));
+              if (nx * Math.sin(elong) - nz * Math.cos(elong) < -0.15) continue;
+            }
+            const ang = Math.atan2(dy, dx);
+            const ch = Math.abs(Math.sin(ang)) > 0.72 ? "-" : Math.cos(ang) > 0 ? ")" : "(";
+            writeCell(col, row, ch, mid.r, mid.g, mid.b, 95);
+          }
+        }
+      };
+      if (theme !== "light" && this.spec.astronomy?.enabled) {
+        if (astro.sun.visible && astro.sun.altitudeDeg > -3) {
+          drawWireBody(astro.sun.screenX, astro.sun.skyY * horizonY, 0.064, false);
+        }
+        if (astro.moon.visible && astro.moon.altitudeDeg > 0) {
+          drawWireBody(astro.moon.screenX, astro.moon.skyY * horizonY, 0.05, true);
+        }
+      }
+      for (let col = 0; col < cols; col++) {
+        if (col % 2 === 0) writeCell(col, horizonRow, "-", ink.r, ink.g, ink.b, 96);
+      }
+      return;
+    }
+
+    // Scenic layer stack
+    for (const layer of this.spec.layers) {
+      switch (layer.type) {
+        case "sky_gradient": {
+          const hasCloudsLayer = this.spec.layers.some((l) => l.type === "clouds");
+          if (hasCloudsLayer) break; // clouds layer renders unified sky + clouds
+          for (let row = 0; row < horizonRow; row++) {
+            const ny = row / Math.max(1, horizonRow - 1);
+            const rowRgb = sampleSkyRowColor(pal, ny);
+            const d = lerpRgbDensity(
+              layer.densityTop ?? 0.45,
+              layer.densityBottom ?? 0.12,
+              ny,
+              layer.useTimeCurves ? theme : undefined,
+            );
+            if (d < 0.03) continue;
+            for (let col = 0; col < cols; col++) {
+              const ch = sampleSkyWashGlyph(d, col, row);
+              if (ch !== " ") writeCell(col, row, ch, rowRgb.r, rowRgb.g, rowRgb.b, 99.5);
+            }
+          }
+          break;
+        }
+
+        case "stars": {
+          const allowed = !layer.themes || layer.themes.includes(theme);
+          if (!allowed && astro.nightFactor <= 0.2) break;
+          const count = Math.min(this.stars.length, layer.count ?? 42);
+          const starVis =
+            theme === "night"
+              ? Math.max(0.75, astro.nightFactor)
+              : Math.max(0.32, astro.nightFactor);
+          const limit = Math.round(count * starVis);
+          for (let i = 0; i < limit; i++) {
+            const st = this.stars[i];
+            if (theme === "sunset" && st.y > 0.24) continue;
+            const col = Math.floor(st.x * cols);
+            const row = Math.floor(st.y * rows);
+            if (row >= horizonRow - 1) continue;
+            const tw = 0.5 + 0.5 * Math.sin(elapsed * (0.65 + st.bright * 0.45) + st.phase);
+            const ch =
+              tw * st.bright > 0.8
+                ? "*"
+                : tw * st.bright > 0.55
+                  ? "+"
+                  : tw * st.bright > 0.28
+                    ? "."
+                    : "'";
+            const sc = pal.celestial;
+            const dim = (0.45 + 0.55 * tw) * (theme === "night" ? 1 : 0.72);
+            writeCell(
+              col,
+              row,
+              ch,
+              Math.round(sc.r * dim),
+              Math.round(sc.g * dim),
+              Math.round(sc.b * dim),
+              96,
+            );
+          }
+          if (layer.shootingStar !== false && theme === "night" && this.shootLife >= 0) {
+            const t = this.shootLife / 0.85;
+            const headX = this.shootX - t * 0.22;
+            const headY = this.shootY + t * 0.14;
+            const c = pal.celestial;
+            const glyphs = ["*", "-", "~", "."];
+            for (let k = 0; k < glyphs.length; k++) {
+              const col = Math.round((headX + k * 0.016) * cols);
+              const row = Math.round((headY - k * 0.01) * rows);
+              if (row >= 0 && row < horizonRow - 2) {
+                writeCell(col, row, glyphs[k], c.r, c.g, c.b, 94);
+              }
+            }
+          }
+          break;
+        }
+
+        case "celestial": {
+          if (theme === "light") break;
+          if (layer.sun !== false && (layer.fixedSun || (astro.sun.visible && astro.sun.altitudeDeg > -4.5))) {
+            const cx = layer.fixedSun ? layer.fixedSun[0] : astro.sun.screenX;
+            const cy = layer.fixedSun ? layer.fixedSun[1] : astro.sun.skyY * horizonY;
+            const lowSun = Math.max(0, Math.min(1, 1 - astro.sun.altitudeDeg / 18));
+            const rad = 0.048 + lowSun * 0.032;
+            const glowR = rad * (1.85 + lowSun * 0.65);
+            const minCol = Math.max(0, Math.floor((cx - glowR / aspect) * cols));
+            const maxCol = Math.min(cols - 1, Math.ceil((cx + glowR / aspect) * cols));
+            const minRow = Math.max(0, Math.floor((cy - glowR) * rows));
+            const maxRow = Math.min(horizonRow - 1, Math.ceil((cy + glowR) * rows));
+            for (let row = minRow; row <= maxRow; row++) {
+              const dy = (row + 0.5) / rows - cy;
+              for (let col = minCol; col <= maxCol; col++) {
+                const dx = ((col + 0.5) / cols - cx) * aspect;
+                const dist = Math.hypot(dx, dy);
+                if (dist > glowR) continue;
+                if (dist < rad) {
+                  const core = 1 - dist / rad;
+                  const ch = core > 0.55 ? "@" : core > 0.25 ? "8" : "o";
+                  writeCell(col, row, ch, pal.celestial.r, pal.celestial.g, pal.celestial.b, 95);
+                } else {
+                  const halo = 1 - (dist - rad) / (glowR - rad);
+                  if (halo > (theme === "day" ? 0.36 : 0.18)) {
+                    const ch = halo > 0.62 ? ":" : halo > 0.36 ? "." : "'";
+                    writeCell(col, row, ch, pal.celestialGlow.r, pal.celestialGlow.g, pal.celestialGlow.b, 97.5);
+                  }
+                }
+              }
+            }
+          }
+          if (layer.moon !== false && (layer.fixedMoon || (astro.moon.visible && astro.moon.altitudeDeg > -2.5))) {
+            const cx = layer.fixedMoon ? layer.fixedMoon[0] : astro.moon.screenX;
+            const cy = layer.fixedMoon ? layer.fixedMoon[1] : astro.moon.skyY * horizonY;
+            const isDayMoon = theme === "day" || theme === "morning";
+            const rad = isDayMoon ? 0.044 : 0.056;
+            const glowR = isDayMoon ? rad * 1.15 : rad * 2.1;
+            const elong = astro.moonPhase * Math.PI * 2;
+            const sunX = Math.sin(elong);
+            const sunZ = -Math.cos(elong);
+            const minCol = Math.max(0, Math.floor((cx - glowR / aspect) * cols));
+            const maxCol = Math.min(cols - 1, Math.ceil((cx + glowR / aspect) * cols));
+            const minRow = Math.max(0, Math.floor((cy - glowR) * rows));
+            const maxRow = Math.min(horizonRow - 1, Math.ceil((cy + glowR) * rows));
+            const moonLitCol =
+              theme === "night"
+                ? pal.celestial
+                : theme === "sunset"
+                  ? { r: 244, g: 232, b: 214 }
+                  : pal.cloudShade;
+            const moonGlowCol = theme === "night" ? pal.celestialGlow : pal.skyMid;
+            for (let row = minRow; row <= maxRow; row++) {
+              const dy = (row + 0.5) / rows - cy;
+              for (let col = minCol; col <= maxCol; col++) {
+                const dx = ((col + 0.5) / cols - cx) * aspect;
+                const dist = Math.hypot(dx, dy);
+                if (dist > glowR) continue;
+                if (dist <= rad) {
+                  const sx = dx / rad;
+                  const sy = dy / rad;
+                  const sz = Math.sqrt(Math.max(0, 1 - sx * sx - sy * sy));
+                  const lit = sx * sunX + sz * sunZ;
+                  if (lit > 0.04) {
+                    const ch = isDayMoon
+                      ? lit > 0.55
+                        ? "o"
+                        : ":"
+                      : lit > 0.62
+                        ? "@"
+                        : lit > 0.34
+                          ? "8"
+                          : lit > 0.16
+                            ? "S"
+                            : "o";
+                    writeCell(col, row, ch, moonLitCol.r, moonLitCol.g, moonLitCol.b, 95);
+                  } else if (!isDayMoon && theme === "night" && dist > rad * 0.78 && (col + row) % 2 === 0) {
+                    writeCell(col, row, ".", moonGlowCol.r, moonGlowCol.g, moonGlowCol.b, 97.5);
+                  }
+                } else if (!isDayMoon && astro.moonIllumination > 0.12 && (col + row) % 2 === 0) {
+                  const g = Math.max(0, 1 - (dist - rad) / (glowR - rad)) * (0.4 + 0.6 * astro.moonIllumination);
+                  if (g > 0.28) {
+                    writeCell(col, row, g > 0.58 ? ":" : ".", moonGlowCol.r, moonGlowCol.g, moonGlowCol.b, 97.5);
+                  }
+                }
+              }
+            }
+          }
+          break;
+        }
+
+        case "clouds": {
+          const cloudStretch =
+            layer.stretch ?? (theme === "sunset" || theme === "morning" ? 1.55 : 2.2);
+          const baseThreshold =
+            (theme === "day" ? 0.46 : theme === "sunset" ? 0.53 : theme === "morning" ? 0.54 : 0.68) +
+            (layer.thresholdOffset ?? 0);
+          const weatherCloudShift =
+            weather.kind === "rain"
+              ? -0.22
+              : weather.kind === "cloudy"
+                ? -0.17
+                : weather.kind === "snow"
+                  ? -0.15
+                  : (0.25 - weather.cloudCover) * 0.12;
+          const cloudThreshold = clamp(baseThreshold + weatherCloudShift, 0.24, 0.76);
+          const cloudRamp: RGB[] = [
+            lerpRgb(pal.cloudShade, pal.cloudLight, 0.0),
+            lerpRgb(pal.cloudShade, pal.cloudLight, 0.25),
+            lerpRgb(pal.cloudShade, pal.cloudLight, 0.5),
+            lerpRgb(pal.cloudShade, pal.cloudLight, 0.75),
+            lerpRgb(pal.cloudShade, pal.cloudLight, 1.0),
+          ];
+          const carveBrightClouds =
+            (theme === "day" || theme === "morning") && weather.kind === "clear";
+          const hasSkyLayer = this.spec.layers.some((l) => l.type === "sky_gradient");
+
+          for (let row = 0; row < horizonRow; row++) {
+            const ny = row / Math.max(1, horizonRow - 1);
+            const bandMask = Math.sin(Math.min(1, ny * 1.12) * Math.PI);
+            const rowSkyRgb = sampleSkyRowColor(pal, ny);
+            let skyDensity = 0;
+            if (hasSkyLayer) {
+              if (theme === "day") skyDensity = 0.66 * Math.pow(1 - ny, 0.72) + 0.08;
+              else if (theme === "morning") {
+                skyDensity =
+                  ny < 0.45
+                    ? 0.46 * (1 - ny * 1.35) + 0.08
+                    : 0.12 + Math.pow((ny - 0.45) / 0.55, 1.15) * 0.48;
+              } else if (theme === "sunset") skyDensity = 0.08 + Math.pow(ny, 1.35) * 0.72;
+              else if (theme === "night") {
+                skyDensity = ny > 0.45 ? Math.pow((ny - 0.45) / 0.55, 1.35) * 0.3 : 0;
+              }
+              if (weather.kind === "rain" || weather.kind === "cloudy") skyDensity *= 0.65;
+            }
+
+            for (let col = 0; col < cols; col++) {
+              const nx = col / cols;
+              const inCloudBand = bandMask >= 0.14 || weather.kind !== "clear";
+              const rawCloud = inCloudBand
+                ? cloudDensity(nx, ny, elapsed, cloudStretch) * (0.62 + 0.38 * Math.max(0.2, bandMask))
+                : 0;
+
+              if (rawCloud > cloudThreshold) {
+                const strength = Math.min(1, (rawCloud - cloudThreshold) / (1 - cloudThreshold));
+                if (carveBrightClouds) {
+                  const isUnderside = ny > 0.44 || strength < 0.42;
+                  if (isUnderside) {
+                    const rimWeight =
+                      strength < 0.42 ? 0.24 + (0.42 - strength) * 0.5 : (ny - 0.38) * 0.65;
+                    const ch = sampleSculptGlyph(Math.min(0.46, rimWeight), col, row);
+                    if (ch !== " ") {
+                      const cc = cloudRamp[ny > 0.55 ? 0 : 1];
+                      writeCell(col, row, ch, cc.r, cc.g, cc.b, 97);
+                    }
+                  }
+                  continue;
+                } else {
+                  const litBias =
+                    weather.kind === "rain"
+                      ? strength * 0.22
+                      : theme === "sunset"
+                        ? ny * 0.68 + strength * 0.45
+                        : (1 - ny) * 0.55 + strength * 0.55;
+                  const toneIdx = clamp(Math.round(litBias * 4), 0, 4);
+                  const colRgb = cloudRamp[toneIdx];
+                  const maxWeight =
+                    weather.kind === "rain"
+                      ? 0.54
+                      : weather.kind === "cloudy"
+                        ? 0.46
+                        : theme === "sunset"
+                          ? 0.66
+                          : theme === "light"
+                            ? 0.34
+                            : 0.36;
+                  const ch = sampleSculptGlyph(strength * maxWeight, col, row);
+                  if (ch !== " ") {
+                    writeCell(col, row, ch, colRgb.r, colRgb.g, colRgb.b, 97);
+                    continue;
+                  }
+                }
+              }
+              if (skyDensity > 0.03) {
+                const ch = sampleSkyWashGlyph(skyDensity, col, row);
+                if (ch !== " ") {
+                  writeCell(col, row, ch, rowSkyRgb.r, rowSkyRgb.g, rowRgbOr(rowSkyRgb), 99.5);
+                }
+              }
+            }
+          }
+          break;
+        }
+
+        case "hills": {
+          const evalHill = (c: HillCurveSpec, nx: number) =>
+            Math.sin(nx * c.freq1 + c.phase1) * c.amp1 +
+            Math.cos(nx * c.freq2 + c.phase2) * c.amp2 +
+            c.base;
+          const crest = layer.crestGlyphs ?? ["^", "~"];
+          const fillFar = layer.fillFar ?? ".";
+          const fillNear = layer.fillNear ?? [":", ";"];
+          for (let col = 0; col < cols; col++) {
+            const nx = col / cols;
+            const farH = evalHill(layer.far, nx);
+            const farTop = Math.max(2, Math.floor((horizonY - farH) * rows));
+            const nearTop = layer.near
+              ? Math.max(2, Math.floor((horizonY - evalHill(layer.near, nx)) * rows))
+              : horizonRow;
+            for (let row = farTop; row < horizonRow; row++) {
+              const isNear = row >= nearTop;
+              const hCol = isNear ? pal.accentNear : pal.accentFar;
+              const ch =
+                row === nearTop || row === farTop
+                  ? col % 3 === 0
+                    ? crest[0]
+                    : crest[1]
+                  : isNear
+                    ? (row + col) % 2 === 0
+                      ? fillNear[0]
+                      : fillNear[1]
+                    : fillFar;
+              writeCell(col, row, ch, hCol.r, hCol.g, hCol.b, isNear ? 92 : 95);
+            }
+          }
+          break;
+        }
+
+        case "water_surface": {
+          const surfRow = Math.max(2, Math.min(rows - 6, Math.round(rows * (layer.surfaceY ?? 0.14))));
+          const amp = layer.waveAmp ?? 0.7;
+          const freq = layer.waveFreq ?? 0.28;
+          const wc = resolveColorSlot(pal, layer.colorSlot ?? "skyTop");
+          for (let col = 0; col < cols; col++) {
+            const w = Math.round(Math.sin(col * freq + elapsed * 1.9) * amp);
+            const r = surfRow + w;
+            const ch = (col + Math.floor(elapsed * 3)) % 3 === 0 ? "~" : "-";
+            writeCell(col, r, ch, pal.celestial.r, pal.celestial.g, pal.celestial.b, 93);
+            if (r + 1 < rows) {
+              writeCell(col, r + 1, ".", wc.r, wc.g, wc.b, 96);
+            }
+          }
+          if (layer.causticRays !== false) {
+            const rayCount = layer.rayCount ?? 5;
+            const rayCol = pal.celestialGlow;
+            for (let k = 0; k < rayCount; k++) {
+              const baseX = ((k + 0.5) / rayCount + Math.sin(elapsed * 0.4 + k) * 0.03) * cols;
+              const depthRows = Math.floor(rows * 0.48);
+              for (let dr = 1; dr < depthRows; dr++) {
+                const c = Math.round(baseX + dr * 0.32);
+                const r = surfRow + dr;
+                if (dr % 2 === 0) writeCell(c, r, dr % 4 === 0 ? "/" : ":", rayCol.r, rayCol.g, rayCol.b, 97.5);
+              }
+            }
+          }
+          break;
+        }
+
+        case "seaweed": {
+          const botRow = Math.min(rows - 1, Math.round(rows * this.space.floorBottomY));
+          const colRgb = resolveColorSlot(pal, layer.colorSlot ?? "accentNear");
+          for (let i = 0; i < layer.strands.length; i++) {
+            const st = layer.strands[i];
+            const baseCol = Math.round(st.x * cols);
+            const hRows = Math.max(2, Math.round(st.height * rows));
+            const glyphs = st.glyphs ?? ["(", ")"];
+            for (let dr = 0; dr < hRows; dr++) {
+              const row = botRow - dr;
+              if (row < 1) break;
+              const sway = Math.sin(
+                dr * 0.52 - elapsed * (st.swayFreq ?? 1.8) + (st.phase ?? i * 1.1),
+              );
+              const off = Math.round(sway * (st.swayAmp ?? 1.2) * (dr / hRows));
+              const ch = sway >= 0 ? glyphs[1] : glyphs[0];
+              writeCell(baseCol + off, row, ch, colRgb.r, colRgb.g, colRgb.b, 91);
+            }
+          }
+          break;
+        }
+
+        case "room_frame": {
+          const wallBot = Math.max(4, Math.min(rows - 4, Math.round(rows * (layer.wallBottomY ?? horizonY))));
+          const frameCol = pal.monoMuted;
+          const trimCol = pal.monoMid;
+          // Wall baseboard line
+          for (let col = 0; col < cols; col++) {
+            writeCell(col, wallBot, "=", trimCol.r, trimCol.g, trimCol.b, 95);
+          }
+          // Floor pattern below wallBot
+          const floorRgb = pal.ground;
+          const pat = layer.floorPattern ?? "tatami";
+          for (let row = wallBot + 1; row < Math.floor(rows * 0.94); row++) {
+            for (let col = 0; col < cols; col++) {
+              if (pat === "tatami") {
+                const isJoint = row === wallBot + Math.floor((rows - wallBot) * 0.45);
+                if (isJoint) {
+                  writeCell(col, row, "-", frameCol.r, frameCol.g, frameCol.b, 96);
+                } else if (col === Math.floor(cols * 0.25) || col === Math.floor(cols * 0.75)) {
+                  writeCell(col, row, "|", frameCol.r, frameCol.g, frameCol.b, 96);
+                } else if ((row + col) % 7 === 0 && hashCell(col, row) > 0.7) {
+                  writeCell(col, row, ".", floorRgb.r, floorRgb.g, floorRgb.b, 97);
+                }
+              } else if (pat === "wood") {
+                if ((row - wallBot) % 3 === 0) {
+                  writeCell(col, row, "-", floorRgb.r, floorRgb.g, floorRgb.b, 96);
+                } else if ((col + row * 9) % 18 === 0) {
+                  writeCell(col, row, "|", floorRgb.r, floorRgb.g, floorRgb.b, 96);
+                }
+              } else if (pat === "tile") {
+                if ((row - wallBot) % 3 === 0) {
+                  writeCell(col, row, col % 6 === 0 ? "+" : "-", floorRgb.r, floorRgb.g, floorRgb.b, 96);
+                } else if (col % 6 === 0) {
+                  writeCell(col, row, "|", floorRgb.r, floorRgb.g, floorRgb.b, 96);
+                }
+              }
+            }
+          }
+          // Window with live sky outside
+          if (layer.window) {
+            const w = layer.window;
+            const c0 = Math.max(2, Math.floor(w.x0 * cols));
+            const c1 = Math.min(cols - 3, Math.ceil(w.x1 * cols));
+            const r0 = Math.max(1, Math.floor(w.y0 * rows));
+            const r1 = Math.min(wallBot - 1, Math.ceil(w.y1 * rows));
+            const midC = Math.floor((c0 + c1) / 2);
+            const midR = Math.floor((r0 + r1) / 2);
+
+            if (w.showSky !== false) {
+              for (let row = r0 + 1; row < r1; row++) {
+                const ny = (row - r0) / Math.max(1, r1 - r0);
+                const skyRgb = sampleSkyRowColor(pal, ny);
+                for (let col = c0 + 1; col < c1; col++) {
+                  const nx = (col - c0) / Math.max(1, c1 - c0);
+                  if (theme === "night" && hashCell(col * 3, row * 5) > 0.94) {
+                    writeCell(col, row, "*", pal.celestial.r, pal.celestial.g, pal.celestial.b, 97);
+                  } else if (
+                    theme !== "night" &&
+                    Math.hypot((nx - 0.72) * 1.4, ny - 0.28) < 0.16
+                  ) {
+                    writeCell(col, row, "o", pal.celestial.r, pal.celestial.g, pal.celestial.b, 97);
+                  } else {
+                    const ch = sampleSkyWashGlyph(0.26 + ny * 0.22, col, row);
+                    if (ch !== " ") writeCell(col, row, ch, skyRgb.r, skyRgb.g, skyRgb.b, 98.5);
+                  }
+                }
+              }
+            }
+
+            for (let col = c0; col <= c1; col++) {
+              writeCell(col, r0, col === c0 || col === c1 ? "+" : "-", trimCol.r, trimCol.g, trimCol.b, 93);
+              writeCell(col, r1, col === c0 || col === c1 ? "+" : "-", trimCol.r, trimCol.g, trimCol.b, 93);
+              if (w.mullions !== false && r1 - r0 >= 5) {
+                writeCell(col, midR, col === c0 || col === c1 ? "+" : "-", frameCol.r, frameCol.g, frameCol.b, 94);
+              }
+            }
+            for (let row = r0 + 1; row < r1; row++) {
+              writeCell(c0, row, "|", trimCol.r, trimCol.g, trimCol.b, 93);
+              writeCell(c1, row, "|", trimCol.r, trimCol.g, trimCol.b, 93);
+              if (w.mullions !== false && c1 - c0 >= 8) {
+                writeCell(midC, row, row === midR ? "+" : "|", frameCol.r, frameCol.g, frameCol.b, 94);
+              }
+            }
+          }
+          break;
+        }
+
+        case "ground_scatter": {
+          const gc = resolveColorSlot(pal, layer.colorSlot ?? "ground");
+          for (const sp of this.specks) {
+            const col = Math.floor(sp.x * cols);
+            const row = Math.floor((horizonY + sp.z * (0.88 - horizonY)) * rows);
+            const ch = weather.kind === "snow" ? (sp.ch === "." ? "*" : ".") : sp.ch;
+            const colRgb = weather.kind === "snow" && pal.isDark ? pal.celestial : gc;
+            writeCell(col, row, ch, colRgb.r, colRgb.g, colRgb.b, 96);
+          }
+          const cover = weather.kind === "snow" ? 0.45 : 1;
+          const flower = pal.monoMid;
+          const glyphs = layer.glyphs && layer.glyphs.length > 0 ? layer.glyphs : ["'", '"', ".", ","];
+          const accGlyph = layer.accentGlyph ?? "*";
+          const accChance = layer.accentChance ?? 0.06;
+          const lastRow = Math.floor(rows * 0.9);
+          for (let row = horizonRow + 1; row < lastRow; row++) {
+            const ny = (row / rows - horizonY) / Math.max(0.05, 0.9 - horizonY);
+            if (ny <= 0) continue;
+            const density =
+              ((layer.densityFar ?? 0.006) + Math.pow(ny, 1.25) * (layer.densityNear ?? 0.055)) *
+              cover;
+            for (let col = 0; col < cols; col++) {
+              if (hashCell(col, row) > density) continue;
+              const r = hashCell(col + 37, row + 19);
+              const ch =
+                r > 1 - accChance
+                  ? accGlyph
+                  : glyphs[Math.min(glyphs.length - 1, Math.floor(r * glyphs.length))];
+              const tint = ch === accGlyph ? flower : gc;
+              writeCell(col, row, ch, tint.r, tint.g, tint.b, 96);
+            }
+          }
+          break;
+        }
+
+        case "horizon_line": {
+          const step = Math.max(1, layer.step ?? 2);
+          const glyph = (layer.glyph ?? "-")[0] ?? "-";
+          const lc = resolveColorSlot(pal, layer.colorSlot ?? "monoMuted");
+          for (let col = 1; col < cols - 1; col += step) {
+            writeCell(col, horizonRow, glyph, lc.r, lc.g, lc.b, 96.5);
+          }
+          break;
+        }
+
+        case "motes": {
+          const allowed = !layer.themes || layer.themes.includes(theme);
+          if (!allowed) break;
+          if (layer.drift === "firefly" && weather.kind === "rain") break;
+          const count = Math.min(this.fireflies.length, layer.count ?? 9);
+          const glyphs = layer.glyphs && layer.glyphs.length > 0 ? layer.glyphs : ["*", "."];
+          const mc = resolveColorSlot(pal, layer.colorSlot ?? "mote");
+          const [y0, y1] = layer.yRange ?? [0.46, 0.84];
+          const spdMul = layer.speed ?? 1.0;
+
+          for (let i = 0; i < count; i++) {
+            const ff = this.fireflies[i];
+            let fx: number;
+            let fy: number;
+            let intensity = 1;
+
+            if (layer.drift === "bubble") {
+              fx = ff.x + Math.sin(elapsed * 1.4 * ff.speed + ff.phase) * 0.018;
+              const span = Math.max(0.1, y1 - y0);
+              fy = y1 - ((ff.y + elapsed * 0.14 * spdMul * ff.speed) % span);
+            } else if (layer.drift === "dust" || layer.drift === "petal") {
+              fx = (ff.x + elapsed * 0.03 * spdMul * ff.speed) % 1;
+              fy = y0 + ((ff.y + elapsed * 0.02 * spdMul) % Math.max(0.1, y1 - y0));
+              intensity = 0.65 + 0.35 * Math.sin(elapsed + ff.phase);
+            } else {
+              const pulse = 0.5 + 0.5 * Math.sin(elapsed * 1.15 * ff.speed + ff.phase);
+              if (pulse < 0.35) continue;
+              fx = ff.x + Math.sin(elapsed * 0.26 * ff.speed + ff.phase) * 0.032;
+              fy = y0 + (ff.y % Math.max(0.1, y1 - y0)) + Math.cos(elapsed * 0.34 * ff.speed + ff.phase) * 0.018;
+              intensity = pulse;
+            }
+            const col = Math.round(fx * cols);
+            const row = Math.round(fy * rows);
+            const ch = glyphs[intensity > 0.76 ? 0 : Math.min(glyphs.length - 1, 1)];
+            writeCell(
+              col,
+              row,
+              ch,
+              Math.round(mc.r * intensity),
+              Math.round(mc.g * intensity),
+              Math.round(mc.b * intensity),
+              90,
+            );
+          }
+          break;
+        }
+
+        case "precipitation": {
+          if (this.snowPatches.length > 0) {
+            const snowFresh = pal.isDark ? pal.celestial : pal.monoMid;
+            const snowMelting = pal.isDark ? pal.celestialGlow : pal.monoMuted;
+            for (const p of this.snowPatches) {
+              const col = Math.floor(p.x * cols);
+              const row = Math.floor((horizonY + p.z * (0.9 - horizonY)) * rows);
+              if (p.age < p.holdDur) {
+                writeCell(col, row, p.ch, snowFresh.r, snowFresh.g, snowFresh.b, 91);
+              } else {
+                const meltT = (p.age - p.holdDur) / Math.max(0.01, p.meltDur);
+                const ch = meltT < 0.35 ? ":" : meltT < 0.72 ? "." : "'";
+                writeCell(col, row, ch, snowMelting.r, snowMelting.g, snowMelting.b, 92);
+              }
+            }
+          }
+          if (this.rainRipples.length > 0) {
+            const ripCol = pal.isDark ? pal.celestialGlow : pal.cloudShade;
+            for (const r of this.rainRipples) {
+              const t = r.age / Math.max(0.01, r.maxAge);
+              const col = Math.floor(r.x * cols);
+              const row = Math.floor((horizonY + r.z * (0.88 - horizonY)) * rows);
+              const ch = t < 0.3 ? "." : t < 0.68 ? "o" : "~";
+              writeCell(col, row, ch, ripCol.r, ripCol.g, ripCol.b, 89);
+            }
+          }
+          if (weather.kind === "rain") {
+            const rainCol = pal.isDark ? pal.celestialGlow : pal.cloudShade;
+            const dropCount = Math.max(10, Math.round(cols * 0.14));
+            for (let i = 0; i < dropCount; i++) {
+              const seed = (i * 2654435761) >>> 0;
+              const speed = 0.3 + ((seed & 63) / 63) * 0.18;
+              const x0 = ((seed >>> 6) & 1023) / 1024;
+              const y0 = ((seed >>> 16) & 1023) / 1024;
+              const fall = (y0 + elapsed * speed) % 1;
+              const col = Math.floor(((x0 - fall * 0.06 + 1) % 1) * cols);
+              const row = Math.floor(fall * rows);
+              const isFront = i % 5 === 0;
+              writeCell(col, row, isFront ? "/" : "'", rainCol.r, rainCol.g, rainCol.b, isFront ? 4 : 88);
+            }
+          } else if (weather.kind === "snow") {
+            const snowCol = pal.isDark ? pal.celestial : pal.monoMid;
+            const flakeCount = Math.max(16, Math.round(cols * 0.24));
+            for (let i = 0; i < flakeCount; i++) {
+              const seed = (i * 1597334677) >>> 0;
+              const speed = 0.065 + ((seed & 63) / 63) * 0.05;
+              const x0 = ((seed >>> 6) & 1023) / 1024;
+              const y0 = ((seed >>> 16) & 1023) / 1024;
+              const phase = ((seed >>> 24) & 255) / 40;
+              const fall = (y0 + elapsed * speed) % 1;
+              const sway = Math.sin(elapsed * 0.65 + phase) * 0.026;
+              const col = Math.floor(((x0 + sway + 1) % 1) * cols);
+              const row = Math.floor(fall * rows);
+              const isFront = i % 4 === 0;
+              const ch = isFront ? "*" : i % 3 === 0 ? "+" : ".";
+              writeCell(col, row, ch, snowCol.r, snowCol.g, snowCol.b, isFront ? 4 : 88);
+            }
+          }
+          break;
+        }
+
+        case "ascii_props": {
+          for (const item of layer.items) {
+            if (item.themes && !item.themes.includes(theme)) continue;
+            const pc = resolveColorSlot(pal, item.colorSlot ?? "monoMid");
+            const h = item.lines.length;
+            const maxW = item.lines.reduce((m, s) => Math.max(m, s.length), 0);
+            const baseCol = Math.round(item.x * cols - maxW * 0.5);
+            const rawRow = Math.round(item.y * rows);
+            const topRow =
+              item.anchor === "top"
+                ? rawRow
+                : item.anchor === "center"
+                  ? rawRow - Math.floor(h * 0.5)
+                  : rawRow - h;
+            const depth = item.depth ?? 86;
+            for (let r = 0; r < h; r++) {
+              const line = item.lines[r];
+              for (let c = 0; c < line.length; c++) {
+                const ch = line[c];
+                if (ch !== " ") {
+                  writeCell(baseCol + c, topRow + r, ch, pc.r, pc.g, pc.b, depth);
+                }
+              }
+            }
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  destroy(): void {
+    this.destroyed = true;
+  }
+}
+
+function rowRgbOr(c: RGB): number {
+  return c.b;
+}
+
+function lerpRgbDensity(
+  top: number,
+  bot: number,
+  ny: number,
+  timeTheme?: ResolvedTheme,
+): number {
+  if (!timeTheme) return top + (bot - top) * ny;
+  if (timeTheme === "day") return 0.58 * Math.pow(1 - ny, 0.72) + 0.08;
+  if (timeTheme === "morning") {
+    return ny < 0.45
+      ? 0.42 * (1 - ny * 1.3) + 0.08
+      : 0.1 + Math.pow((ny - 0.45) / 0.55, 1.15) * 0.44;
+  }
+  if (timeTheme === "sunset") return 0.08 + Math.pow(ny, 1.35) * 0.65;
+  if (timeTheme === "night") return ny > 0.45 ? Math.pow((ny - 0.45) / 0.55, 1.35) * 0.28 : 0;
+  return top + (bot - top) * ny;
+}

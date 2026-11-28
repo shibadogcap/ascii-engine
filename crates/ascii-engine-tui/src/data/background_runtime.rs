@@ -1,0 +1,1451 @@
+use std::any::Any;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::backgrounds::astronomy::{apply_time, compute_astro, now_ms, Astro};
+use crate::backgrounds::weather::{self, Kind as WKind, Weather};
+use crate::core::background::{BackgroundConfig, SceneBackground};
+use crate::core::grid::Grid;
+use crate::core::matcher::glyph_for;
+use crate::core::math::{clamp, lerp_rgb, mulberry32, Rgb};
+use crate::core::scene::{SceneLighting, SceneSpace};
+use crate::data::spec::{
+    parse_hex_color, BackgroundLayerSpec, BackgroundSpecV1, BackgroundThemeColorsSpec,
+    HillCurveSpec,
+};
+
+#[derive(Clone, Debug)]
+pub struct DataSpace {
+    pub kind: String,
+    pub horizon: f64,
+    pub floor_bottom: f64,
+    pub persp: f64,
+    pub scale_min: f64,
+    pub scale_max: f64,
+}
+
+impl SceneSpace for DataSpace {
+    fn kind(&self) -> &str {
+        &self.kind
+    }
+
+    fn horizon_y(&self) -> f64 {
+        self.horizon
+    }
+
+    fn floor_bottom_y(&self) -> f64 {
+        self.floor_bottom
+    }
+
+    fn perspective_pow(&self) -> f64 {
+        self.persp
+    }
+
+    fn z_to_screen_y(&self, z: f64, css_h: f64) -> f64 {
+        css_h * (self.horizon + z.clamp(0.0, 1.0).powf(self.persp) * (self.floor_bottom - self.horizon))
+    }
+
+    fn screen_y_to_z(&self, screen_y: f64, css_h: f64) -> f64 {
+        let span = (self.floor_bottom - self.horizon).max(0.05);
+        let norm = clamp((screen_y / css_h.max(1.0) - self.horizon) / span, 0.06, 0.96);
+        norm.powf(1.0 / self.persp)
+    }
+
+    fn z_slope(&self, z: f64) -> f64 {
+        (self.persp * z.max(0.04).powf(self.persp - 1.0)).max(0.32)
+    }
+
+    fn actor_scale_px(&self, css_w: f64, css_h: f64, z: f64, size: f64) -> f64 {
+        let base = (css_w * 0.19).min(css_h * 0.34);
+        let min_s = 44.0_f64.min(css_h * 0.28).min(css_w * 0.22);
+        let max_s = 230.0_f64.min(css_h * 0.44).min(css_w * 0.35);
+        let clamped = clamp(base, min_s, max_s.max(min_s));
+        clamped * size * (self.scale_min + z.clamp(0.0, 1.0) * (self.scale_max - self.scale_min))
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ResolvedPalette {
+    is_dark: bool,
+    bg: Rgb,
+    sky_top: Rgb,
+    sky_mid: Rgb,
+    sky_horizon: Rgb,
+    light_dir: [f64; 3],
+    rim_color: Rgb,
+    rim_strength: f64,
+    mono_ink: Rgb,
+    mono_mid: Rgb,
+    mono_muted: Rgb,
+    mono_accent: Rgb,
+    cloud_light: Rgb,
+    cloud_shade: Rgb,
+    celestial: Rgb,
+    celestial_glow: Rgb,
+    accent_far: Rgb,
+    accent_near: Rgb,
+    ground: Rgb,
+    mote: Rgb,
+    shadow: Rgb,
+    ball: Rgb,
+}
+
+fn normalize_palette(
+    day_spec: &BackgroundThemeColorsSpec,
+    src: Option<&BackgroundThemeColorsSpec>,
+    theme_key: &str,
+) -> ResolvedPalette {
+    let s = src.unwrap_or(day_spec);
+    let derived_night = src.is_none() && theme_key == "night";
+    let derived_sunset = src.is_none() && theme_key == "sunset";
+
+    let mut is_dark = s.is_dark;
+    let mut bg = s.background_rgb;
+    let mut mono_ink = s.mono_ink;
+    if derived_night {
+        bg = (11, 16, 27);
+        is_dark = true;
+        mono_ink = (224, 230, 242);
+    } else if derived_sunset {
+        bg = lerp_rgb(day_spec.background_rgb, (240, 130, 78), 0.25);
+    }
+
+    let sky_top_raw = s.sky_top.unwrap_or(if is_dark { (30, 42, 72) } else { (80, 140, 200) });
+    let sky_mid_raw = s.sky_mid.unwrap_or_else(|| lerp_rgb(sky_top_raw, (140, 170, 200), 0.5));
+    let sky_hor_raw = s.sky_horizon.unwrap_or(sky_mid_raw);
+
+    let sky_top = if derived_night { lerp_rgb(sky_top_raw, (18, 26, 54), 0.55) } else { sky_top_raw };
+    let sky_mid = if derived_night { lerp_rgb(sky_mid_raw, (26, 40, 76), 0.55) } else { sky_mid_raw };
+    let sky_horizon = if derived_sunset {
+        lerp_rgb(sky_hor_raw, (240, 136, 78), 0.45)
+    } else {
+        sky_hor_raw
+    };
+
+    ResolvedPalette {
+        is_dark,
+        bg,
+        sky_top,
+        sky_mid,
+        sky_horizon,
+        light_dir: s.light_dir.unwrap_or(if is_dark {
+            [-0.46, 0.68, 0.56]
+        } else {
+            [-0.34, 0.78, 0.52]
+        }),
+        rim_color: s.rim_color.unwrap_or(if is_dark {
+            (174, 208, 248)
+        } else {
+            (255, 250, 238)
+        }),
+        rim_strength: s.rim_strength.unwrap_or(if is_dark { 0.45 } else { 0.22 }),
+        mono_ink,
+        mono_mid: s.mono_mid.unwrap_or_else(|| lerp_rgb(mono_ink, sky_top, 0.45)),
+        mono_muted: s.mono_muted.unwrap_or_else(|| lerp_rgb(mono_ink, sky_mid, 0.65)),
+        mono_accent: s.mono_accent.unwrap_or((200, 120, 64)),
+        cloud_light: s.cloud_light.unwrap_or((200, 215, 228)),
+        cloud_shade: s.cloud_shade.unwrap_or((120, 150, 184)),
+        celestial: s.celestial.unwrap_or(if is_dark { (244, 242, 222) } else { (234, 188, 72) }),
+        celestial_glow: s.celestial_glow.unwrap_or((190, 180, 140)),
+        accent_far: s.accent_far.unwrap_or((128, 166, 188)),
+        accent_near: s.accent_near.unwrap_or((104, 148, 114)),
+        ground: s.ground.unwrap_or((144, 164, 138)),
+        mote: s.mote.unwrap_or((228, 196, 140)),
+        shadow: s.shadow.unwrap_or(if is_dark { (4, 6, 12) } else { (134, 148, 138) }),
+        ball: s.ball.unwrap_or(if is_dark { (236, 166, 92) } else { (192, 76, 52) }),
+    }
+}
+
+struct Star {
+    x: f64,
+    y: f64,
+    phase: f64,
+    bright: f64,
+}
+
+struct Firefly {
+    x: f64,
+    y: f64,
+    phase: f64,
+    speed: f64,
+}
+
+struct Speck {
+    x: f64,
+    z: f64,
+    ch: char,
+}
+
+struct SnowPatch {
+    x: f64,
+    z: f64,
+    age: f64,
+    hold_dur: f64,
+    melt_dur: f64,
+    ch: char,
+}
+
+struct RainRipple {
+    x: f64,
+    z: f64,
+    age: f64,
+    max_age: f64,
+}
+
+pub struct DataSceneBackground {
+    spec: Arc<BackgroundSpecV1>,
+    space: DataSpace,
+    palettes: HashMap<&'static str, ResolvedPalette>,
+    theme_mode: String,
+    resolved_theme: &'static str,
+    time_str: Option<String>,
+    lat: f64,
+    lon: f64,
+    tz: f64,
+    astro: Astro,
+    weather_mode: String,
+    weather: Weather,
+    bg_style: String,
+    stars: Vec<Star>,
+    fireflies: Vec<Firefly>,
+    specks: Vec<Speck>,
+    snow_patches: Vec<SnowPatch>,
+    snow_spawn_timer: f64,
+    rain_ripples: Vec<RainRipple>,
+    ripple_spawn_timer: f64,
+    shoot_timer: f64,
+    shoot_x: f64,
+    shoot_y: f64,
+    shoot_life: f64,
+    rng_seed: u32,
+}
+
+fn preset_time_for_theme(theme: &str) -> &'static str {
+    match theme {
+        "morning" => "06:35",
+        "day" => "12:15",
+        "sunset" => "16:20",
+        _ => "21:00",
+    }
+}
+
+fn canonical_theme(s: &str) -> Option<&'static str> {
+    match s {
+        "morning" => Some("morning"),
+        "day" => Some("day"),
+        "sunset" => Some("sunset"),
+        "night" | "dark" => Some("night"),
+        "light" => Some("light"),
+        _ => None,
+    }
+}
+
+fn resolve_color_slot(pal: &ResolvedPalette, slot: &str) -> Rgb {
+    match slot {
+        "skyTop" => pal.sky_top,
+        "skyMid" => pal.sky_mid,
+        "skyHorizon" => pal.sky_horizon,
+        "monoInk" => pal.mono_ink,
+        "monoMid" => pal.mono_mid,
+        "monoMuted" => pal.mono_muted,
+        "monoAccent" => pal.mono_accent,
+        "cloudLight" => pal.cloud_light,
+        "cloudShade" => pal.cloud_shade,
+        "celestial" => pal.celestial,
+        "celestialGlow" => pal.celestial_glow,
+        "accentFar" => pal.accent_far,
+        "accentNear" => pal.accent_near,
+        "ground" => pal.ground,
+        "mote" => pal.mote,
+        _ => pal.ground,
+    }
+}
+
+fn hash_cell(x: usize, y: usize) -> f64 {
+    let mut h = (x.wrapping_add(1) as u32)
+        .wrapping_mul(374_761_393)
+        .wrapping_add((y.wrapping_add(1) as u32).wrapping_mul(668_265_263));
+    h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+    (h ^ (h >> 16)) as f64 / 4_294_967_296.0
+}
+
+fn sky_wash_glyph(density: f64, col: usize, row: usize) -> char {
+    const RAMP: &[char] = &[' ', '.', '\'', ':', ';', '-', '~', '='];
+    const BAYER: [f64; 16] = [
+        -0.5, 0.0, -0.375, 0.125, 0.25, -0.25, 0.375, -0.125, -0.3125, 0.1875, -0.4375, 0.0625,
+        0.4375, -0.0625, 0.3125, -0.1875,
+    ];
+    let bayer = BAYER[((row & 3) << 2) | (col & 3)];
+    let h = (((col.wrapping_mul(73_856_093) ^ row.wrapping_mul(19_349_663)) & 15) as f64) / 16.0 - 0.5;
+    let max_idx = RAMP.len() - 1;
+    let idx = (density * max_idx as f64 + bayer * 0.68 + h * 0.42).round() as i64;
+    if idx <= 0 {
+        ' '
+    } else if idx as usize >= max_idx {
+        RAMP[max_idx]
+    } else {
+        RAMP[idx as usize]
+    }
+}
+
+fn cloud_density(nx: f64, ny: f64, t: f64, stretch: f64) -> f64 {
+    let x1 = nx * stretch - t * 0.014;
+    let y1 = ny * 4.4;
+    let n1 = (x1 * 1.9 + (y1 * 1.25).cos()).sin() * (y1 * 1.45 - x1 * 0.6).cos();
+    let n2 = (x1 * 4.3 + y1 * 2.1 + 1.4).sin() * 0.45;
+    let n3 = (x1 * 8.1 - y1 * 3.8 + 0.7).cos() * 0.2;
+    (n1 + n2 + n3) * 0.48 + 0.38
+}
+
+fn sample_sky_row_color(pal: &ResolvedPalette, ny: f64) -> Rgb {
+    if ny < 0.5 {
+        lerp_rgb(pal.sky_top, pal.sky_mid, ny * 2.0)
+    } else {
+        lerp_rgb(pal.sky_mid, pal.sky_horizon, (ny - 0.5) * 2.0)
+    }
+}
+
+fn sky_density_curve(top: f64, bot: f64, ny: f64, theme: Option<&str>) -> f64 {
+    match theme {
+        Some("day") => 0.58 * (1.0 - ny).powf(0.72) + 0.08,
+        Some("morning") => {
+            if ny < 0.45 {
+                0.42 * (1.0 - ny * 1.3) + 0.08
+            } else {
+                0.1 + ((ny - 0.45) / 0.55).powf(1.15) * 0.44
+            }
+        }
+        Some("sunset") => 0.08 + ny.powf(1.35) * 0.65,
+        Some("night") => {
+            if ny > 0.45 {
+                ((ny - 0.45) / 0.55).powf(1.35) * 0.28
+            } else {
+                0.0
+            }
+        }
+        _ => top + (bot - top) * ny,
+    }
+}
+
+impl DataSceneBackground {
+    pub fn new(spec: Arc<BackgroundSpecV1>, cfg: &BackgroundConfig) -> Self {
+        let _ = parse_hex_color("#000000");
+        let space = DataSpace {
+            kind: spec.space.kind.clone(),
+            horizon: spec.space.horizon_y,
+            floor_bottom: spec.space.floor_bottom_y,
+            persp: spec.space.persp_pow,
+            scale_min: spec.space.scale_min,
+            scale_max: spec.space.scale_max,
+        };
+
+        let day_spec = spec.themes.get("day").expect("day theme required");
+        let mut palettes = HashMap::new();
+        for key in ["morning", "day", "sunset", "night", "light"] {
+            palettes.insert(key, normalize_palette(day_spec, spec.themes.get(key), key));
+        }
+
+        let lat = cfg.lat;
+        let lon = cfg.lon;
+        let tz = cfg.tz;
+        let theme_mode = cfg
+            .theme
+            .as_deref()
+            .or(spec.default_theme.as_deref())
+            .unwrap_or("auto")
+            .to_string();
+
+        let ms = match &cfg.time {
+            Some(t) => apply_time(now_ms(), t, tz),
+            None => match canonical_theme(&theme_mode) {
+                Some("light") | None => now_ms(),
+                Some(t) => apply_time(now_ms(), preset_time_for_theme(t), tz),
+            },
+        };
+        let astro = compute_astro(ms, lat, lon, tz);
+        let resolved_theme = match canonical_theme(&theme_mode) {
+            Some(t) => t,
+            None => {
+                if spec.astronomy.enabled {
+                    astro.theme
+                } else {
+                    "day"
+                }
+            }
+        };
+
+        let weather_mode = cfg
+            .weather
+            .as_deref()
+            .unwrap_or(&spec.weather.default_mode)
+            .to_string();
+        let weather = if !spec.weather.enabled {
+            weather::manual(WKind::Clear)
+        } else if let Some(kind) = weather::parse_kind(&weather_mode) {
+            weather::manual(kind)
+        } else if cfg.skip_live_weather {
+            weather::manual(WKind::Clear)
+        } else {
+            weather::fetch(lat, lon).unwrap_or_else(|| weather::manual(WKind::Clear))
+        };
+
+        let mut rng = mulberry32(0x517c_c1b7);
+        let mut stars = Vec::with_capacity(42);
+        for _ in 0..42 {
+            stars.push(Star {
+                x: rng(),
+                y: rng() * 0.44,
+                phase: rng() * std::f64::consts::TAU,
+                bright: 0.35 + rng() * 0.65,
+            });
+        }
+        let mut fireflies = Vec::with_capacity(24);
+        for _ in 0..24 {
+            fireflies.push(Firefly {
+                x: 0.06 + rng() * 0.88,
+                y: 0.25 + rng() * 0.58,
+                phase: rng() * std::f64::consts::TAU,
+                speed: 0.4 + rng() * 0.65,
+            });
+        }
+        let mut specks = Vec::with_capacity(28);
+        for _ in 0..28 {
+            specks.push(Speck {
+                x: 0.04 + rng() * 0.92,
+                z: 0.04 + rng() * 0.92,
+                ch: if rng() > 0.35 { '.' } else { ',' },
+            });
+        }
+
+        Self {
+            spec,
+            space,
+            palettes,
+            theme_mode,
+            resolved_theme,
+            time_str: cfg.time.clone(),
+            lat,
+            lon,
+            tz,
+            astro,
+            weather_mode,
+            weather,
+            bg_style: cfg.bg_style.clone(),
+            stars,
+            fireflies,
+            specks,
+            snow_patches: Vec::new(),
+            snow_spawn_timer: 0.15,
+            rain_ripples: Vec::new(),
+            ripple_spawn_timer: 0.2,
+            shoot_timer: 4.5,
+            shoot_x: 0.72,
+            shoot_y: 0.08,
+            shoot_life: -1.0,
+            rng_seed: 0x9abc_def0,
+        }
+    }
+
+    fn next_rand(&mut self) -> f64 {
+        let mut rng = mulberry32(self.rng_seed);
+        self.rng_seed = self.rng_seed.wrapping_add(0x6d2b_79f5).max(1);
+        rng()
+    }
+
+    fn active_palette(&self) -> &ResolvedPalette {
+        self.palettes
+            .get(self.resolved_theme)
+            .unwrap_or_else(|| self.palettes.get("day").expect("day palette"))
+    }
+}
+
+impl SceneBackground for DataSceneBackground {
+    fn id(&self) -> &str {
+        &self.spec.id
+    }
+
+    fn tick(&mut self, dt: f64) {
+        if dt <= 0.0 {
+            return;
+        }
+        if self.shoot_life >= 0.0 {
+            self.shoot_life += dt;
+            if self.shoot_life > 0.85 {
+                self.shoot_life = -1.0;
+                self.shoot_timer = 9.0 + self.next_rand() * 10.0;
+            }
+        } else {
+            self.shoot_timer -= dt;
+            if self.shoot_timer <= 0.0 {
+                self.shoot_x = 0.28 + self.next_rand() * 0.56;
+                self.shoot_y = 0.04 + self.next_rand() * 0.18;
+                self.shoot_life = 0.0;
+            }
+        }
+
+        if self.spec.weather.enabled {
+            let kind = self.weather.kind;
+            if kind == WKind::Snow {
+                self.snow_spawn_timer -= dt;
+                if self.snow_spawn_timer <= 0.0 && self.snow_patches.len() < 68 {
+                    self.snow_spawn_timer = 0.16 + self.next_rand() * 0.22;
+                    let ch = {
+                        let r = self.next_rand();
+                        if r > 0.55 { '*' } else if r > 0.25 { '+' } else { 'o' }
+                    };
+                    let patch = SnowPatch {
+                        x: 0.03 + self.next_rand() * 0.94,
+                        z: 0.04 + self.next_rand() * 0.92,
+                        age: 0.0,
+                        hold_dur: 4.0 + self.next_rand() * 4.2,
+                        melt_dur: 2.5 + self.next_rand() * 2.2,
+                        ch,
+                    };
+                    self.snow_patches.push(patch);
+                }
+            }
+            let melt_rate = match kind {
+                WKind::Rain => 2.2,
+                WKind::Clear => 1.35,
+                _ => 1.0,
+            };
+            for p in &mut self.snow_patches {
+                let mult = if p.age >= p.hold_dur {
+                    melt_rate
+                } else if kind == WKind::Snow {
+                    1.0
+                } else {
+                    1.4
+                };
+                p.age += dt * mult;
+            }
+            self.snow_patches.retain(|p| p.age < p.hold_dur + p.melt_dur);
+
+            if kind == WKind::Rain {
+                self.ripple_spawn_timer -= dt;
+                if self.ripple_spawn_timer <= 0.0 && self.rain_ripples.len() < 10 {
+                    self.ripple_spawn_timer = 0.22 + self.next_rand() * 0.34;
+                    let rip = RainRipple {
+                        x: 0.05 + self.next_rand() * 0.9,
+                        z: 0.08 + self.next_rand() * 0.86,
+                        age: 0.0,
+                        max_age: 0.48 + self.next_rand() * 0.22,
+                    };
+                    self.rain_ripples.push(rip);
+                }
+            }
+            for r in &mut self.rain_ripples {
+                r.age += dt;
+            }
+            self.rain_ripples.retain(|r| r.age < r.max_age);
+        }
+    }
+
+    fn lighting(&self) -> SceneLighting {
+        let pal = self.active_palette();
+        let light_dir = if self.spec.astronomy.enabled && self.resolved_theme != "light" {
+            self.astro.light_dir
+        } else {
+            pal.light_dir
+        };
+        SceneLighting {
+            theme_id: self.resolved_theme.to_string(),
+            is_dark: pal.is_dark,
+            bg: pal.bg,
+            light_dir,
+            rim_color: pal.rim_color,
+            rim_strength: pal.rim_strength,
+            mono_ink: pal.mono_ink,
+            mono_mid: pal.mono_mid,
+            mono_muted: pal.mono_muted,
+            mono_accent: pal.mono_accent,
+            shadow: pal.shadow,
+            ball: pal.ball,
+        }
+    }
+
+    fn space(&self) -> &dyn SceneSpace {
+        &self.space
+    }
+
+    fn day_phase(&self) -> &str {
+        if self.resolved_theme == "light" {
+            self.astro.theme
+        } else {
+            self.resolved_theme
+        }
+    }
+
+    fn clear_color(&self) -> Rgb {
+        self.active_palette().bg
+    }
+
+    fn on_cycle_theme(&mut self) -> bool {
+        let next = match self.resolved_theme {
+            "day" => "sunset",
+            "sunset" => "night",
+            "night" => "morning",
+            "morning" => "light",
+            _ => "day",
+        };
+        self.resolved_theme = next;
+        self.theme_mode = next.to_string();
+        let time_str = self
+            .time_str
+            .clone()
+            .unwrap_or_else(|| preset_time_for_theme(next).to_string());
+        let ms = apply_time(now_ms(), &time_str, self.tz);
+        self.astro = compute_astro(ms, self.lat, self.lon, self.tz);
+        true
+    }
+
+    fn on_cycle_weather(&mut self) -> bool {
+        if !self.spec.weather.enabled {
+            return false;
+        }
+        let next_kind = match self.weather.kind {
+            WKind::Clear => WKind::Cloudy,
+            WKind::Cloudy => WKind::Rain,
+            WKind::Rain => WKind::Snow,
+            WKind::Snow => WKind::Clear,
+        };
+        self.weather = weather::manual(next_kind);
+        self.weather_mode = format!("{:?}", next_kind).to_lowercase();
+        true
+    }
+
+    fn on_refresh_weather(&mut self) {
+        if !self.spec.weather.enabled {
+            return;
+        }
+        if let Some(w) = weather::fetch(self.lat, self.lon) {
+            self.weather = w;
+        }
+    }
+
+    fn debug_info(&self) -> Option<String> {
+        Some(format!(
+            "bg={} theme={} sun_alt={:.2} sun_x={:.2} weather={:?} cloud={:.2}",
+            self.spec.id,
+            self.resolved_theme,
+            self.astro.sun.alt,
+            self.astro.sun.x,
+            self.weather.kind,
+            self.weather.cloud
+        ))
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    fn render(&mut self, grid: &mut Grid, t: f64) {
+        if self.bg_style == "none" {
+            return;
+        }
+        let cols = grid.cols;
+        let rows = grid.rows;
+        if cols < 4 || rows < 4 {
+            return;
+        }
+        let pal = self.active_palette().clone();
+        let theme = self.resolved_theme;
+        let horizon_y = self.space.horizon_y();
+        let horizon_row = ((rows as f64 * horizon_y).round() as usize).clamp(4, rows.saturating_sub(4));
+        let aspect = (cols as f64 * 0.58) / rows.max(1) as f64;
+
+        if self.bg_style == "minimal" {
+            if !self.spec.layers.is_empty() && theme != "light" {
+                for row in 0..horizon_row {
+                    let ny = row as f64 / (horizon_row.saturating_sub(1)).max(1) as f64;
+                    let row_rgb = sample_sky_row_color(&pal, ny);
+                    let d = match theme {
+                        "day" => (1.0 - ny) * 0.24,
+                        "sunset" => ny * 0.3,
+                        "morning" => {
+                            if ny > 0.55 {
+                                (ny - 0.55) * 0.55
+                            } else {
+                                (0.55 - ny) * 0.28
+                            }
+                        }
+                        _ => ny * 0.14,
+                    };
+                    if d < 0.04 {
+                        continue;
+                    }
+                    for col in 0..cols {
+                        let ch = sky_wash_glyph(d, col, row);
+                        if ch != ' ' {
+                            grid.write(col as i64, row as i64, ch, row_rgb, 99.5);
+                        }
+                    }
+                }
+            }
+            for col in (2..cols.saturating_sub(2)).step_by(3) {
+                grid.write(col as i64, horizon_row as i64, '-', pal.ground, 97.0);
+            }
+            if !self.spec.layers.is_empty() {
+                for sp in &self.specks {
+                    let c = (sp.x * cols as f64).floor() as i64;
+                    let r = ((horizon_y + sp.z * (0.88 - horizon_y)) * rows as f64).floor() as i64;
+                    grid.write(c, r, sp.ch, pal.ground, 96.0);
+                }
+            }
+            return;
+        }
+
+        if self.bg_style == "line" {
+            for col in (2..cols.saturating_sub(2)).step_by(2) {
+                grid.write(col as i64, horizon_row as i64, '-', pal.mono_muted, 96.0);
+            }
+            return;
+        }
+
+        let has_clouds = self
+            .spec
+            .layers
+            .iter()
+            .any(|l| matches!(l, BackgroundLayerSpec::Clouds { .. }));
+        let has_sky = self
+            .spec
+            .layers
+            .iter()
+            .any(|l| matches!(l, BackgroundLayerSpec::SkyGradient { .. }));
+
+        for layer in &self.spec.layers {
+            match layer {
+                BackgroundLayerSpec::SkyGradient {
+                    use_time_curves,
+                    density_top,
+                    density_bottom,
+                } => {
+                    if has_clouds {
+                        continue;
+                    }
+                    for row in 0..horizon_row {
+                        let ny = row as f64 / horizon_row.saturating_sub(1).max(1) as f64;
+                        let rgb = sample_sky_row_color(&pal, ny);
+                        let d = sky_density_curve(
+                            *density_top,
+                            *density_bottom,
+                            ny,
+                            if *use_time_curves { Some(theme) } else { None },
+                        );
+                        if d < 0.03 {
+                            continue;
+                        }
+                        for col in 0..cols {
+                            let ch = sky_wash_glyph(d, col, row);
+                            if ch != ' ' {
+                                grid.write(col as i64, row as i64, ch, rgb, 99.5);
+                            }
+                        }
+                    }
+                }
+
+                BackgroundLayerSpec::Stars {
+                    count,
+                    shooting_star,
+                    themes,
+                } => {
+                    let allowed = themes
+                        .as_ref()
+                        .is_none_or(|ts| ts.iter().any(|x| x == theme));
+                    if !allowed && self.astro.night <= 0.2 {
+                        continue;
+                    }
+                    let star_vis = if theme == "night" {
+                        self.astro.night.max(0.75)
+                    } else {
+                        self.astro.night.max(0.32)
+                    };
+                    let limit = (((*count).min(self.stars.len())) as f64 * star_vis).round() as usize;
+                    for st in self.stars.iter().take(limit) {
+                        if theme == "sunset" && st.y > 0.24 {
+                            continue;
+                        }
+                        let col = (st.x * cols as f64).floor() as usize;
+                        let row = (st.y * rows as f64).floor() as usize;
+                        if row >= horizon_row.saturating_sub(1) {
+                            continue;
+                        }
+                        let tw = 0.5 + 0.5 * (t * (0.65 + st.bright * 0.45) + st.phase).sin();
+                        let ch = if tw * st.bright > 0.8 {
+                            '*'
+                        } else if tw * st.bright > 0.55 {
+                            '+'
+                        } else if tw * st.bright > 0.28 {
+                            '.'
+                        } else {
+                            '\''
+                        };
+                        let dim = (0.45 + 0.55 * tw) * if theme == "night" { 1.0 } else { 0.72 };
+                        let sc = pal.celestial;
+                        grid.write(
+                            col as i64,
+                            row as i64,
+                            ch,
+                            (
+                                (sc.0 as f64 * dim).round() as u8,
+                                (sc.1 as f64 * dim).round() as u8,
+                                (sc.2 as f64 * dim).round() as u8,
+                            ),
+                            96.0,
+                        );
+                    }
+                    if *shooting_star && theme == "night" && self.shoot_life >= 0.0 {
+                        let p = self.shoot_life / 0.85;
+                        let hx = self.shoot_x - p * 0.22;
+                        let hy = self.shoot_y + p * 0.14;
+                        for (k, ch) in ['*', '-', '~', '.'].iter().enumerate() {
+                            let col = ((hx + k as f64 * 0.016) * cols as f64).round() as i64;
+                            let row = ((hy - k as f64 * 0.01) * rows as f64).round() as i64;
+                            if row >= 0 && (row as usize) < horizon_row.saturating_sub(2) {
+                                grid.write(col, row, *ch, pal.celestial, 94.0);
+                            }
+                        }
+                    }
+                }
+
+                BackgroundLayerSpec::Celestial {
+                    sun,
+                    moon,
+                    fixed_sun,
+                    fixed_moon,
+                } => {
+                    if theme == "light" {
+                        continue;
+                    }
+                    if *sun && (fixed_sun.is_some() || (self.astro.sun.visible && self.astro.sun.alt > -4.5)) {
+                        let (cx, cy) = match fixed_sun {
+                            Some([x, y]) => (*x, *y),
+                            None => (self.astro.sun.x, self.astro.sun.y * horizon_y),
+                        };
+                        let low_sun = clamp(1.0 - self.astro.sun.alt / 18.0, 0.0, 1.0);
+                        let rad = 0.048 + low_sun * 0.032;
+                        let glow_r = rad * (1.85 + low_sun * 0.65);
+                        let min_c = ((cx - glow_r / aspect) * cols as f64).floor().max(0.0) as usize;
+                        let max_c = (((cx + glow_r / aspect) * cols as f64).ceil() as usize).min(cols - 1);
+                        let min_r = ((cy - glow_r) * rows as f64).floor().max(0.0) as usize;
+                        let max_r = (((cy + glow_r) * rows as f64).ceil() as usize).min(horizon_row - 1);
+                        for row in min_r..=max_r {
+                            let dy = (row as f64 + 0.5) / rows as f64 - cy;
+                            for col in min_c..=max_c {
+                                let dx = ((col as f64 + 0.5) / cols as f64 - cx) * aspect;
+                                let dist = (dx * dx + dy * dy).sqrt();
+                                if dist > glow_r {
+                                    continue;
+                                }
+                                if dist < rad {
+                                    let core = 1.0 - dist / rad;
+                                    let ch = if core > 0.55 { '@' } else if core > 0.25 { '8' } else { 'o' };
+                                    grid.write(col as i64, row as i64, ch, pal.celestial, 95.0);
+                                } else {
+                                    let halo = 1.0 - (dist - rad) / (glow_r - rad);
+                                    if halo > if theme == "day" { 0.36 } else { 0.18 } {
+                                        let ch = if halo > 0.62 { ':' } else if halo > 0.36 { '.' } else { '\'' };
+                                        grid.write(col as i64, row as i64, ch, pal.celestial_glow, 97.5);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if *moon && (fixed_moon.is_some() || (self.astro.moon.visible && self.astro.moon.alt > -2.5)) {
+                        let (cx, cy) = match fixed_moon {
+                            Some([x, y]) => (*x, *y),
+                            None => (self.astro.moon.x, self.astro.moon.y * horizon_y),
+                        };
+                        let is_day_moon = theme == "day" || theme == "morning";
+                        let rad = if is_day_moon { 0.044 } else { 0.056 };
+                        let glow_r = if is_day_moon { rad * 1.15 } else { rad * 2.1 };
+                        let elong = self.astro.moon_phase * std::f64::consts::TAU;
+                        let (sun_x, sun_z) = (elong.sin(), -elong.cos());
+                        let min_c = ((cx - glow_r / aspect) * cols as f64).floor().max(0.0) as usize;
+                        let max_c = (((cx + glow_r / aspect) * cols as f64).ceil() as usize).min(cols - 1);
+                        let min_r = ((cy - glow_r) * rows as f64).floor().max(0.0) as usize;
+                        let max_r = (((cy + glow_r) * rows as f64).ceil() as usize).min(horizon_row - 1);
+                        let moon_lit = match theme {
+                            "night" => pal.celestial,
+                            "sunset" => (244, 232, 214),
+                            _ => pal.cloud_shade,
+                        };
+                        let moon_glow = if theme == "night" { pal.celestial_glow } else { pal.sky_mid };
+                        for row in min_r..=max_r {
+                            let dy = (row as f64 + 0.5) / rows as f64 - cy;
+                            for col in min_c..=max_c {
+                                let dx = ((col as f64 + 0.5) / cols as f64 - cx) * aspect;
+                                let dist = (dx * dx + dy * dy).sqrt();
+                                if dist > glow_r {
+                                    continue;
+                                }
+                                if dist <= rad {
+                                    let sx = dx / rad;
+                                    let sy = dy / rad;
+                                    let sz = (1.0 - sx * sx - sy * sy).max(0.0).sqrt();
+                                    let lit = sx * sun_x + sz * sun_z;
+                                    if lit > 0.04 {
+                                        let ch = if is_day_moon {
+                                            if lit > 0.55 { 'o' } else { ':' }
+                                        } else if lit > 0.62 {
+                                            '@'
+                                        } else if lit > 0.34 {
+                                            '8'
+                                        } else if lit > 0.16 {
+                                            'S'
+                                        } else {
+                                            'o'
+                                        };
+                                        grid.write(col as i64, row as i64, ch, moon_lit, 95.0);
+                                    } else if !is_day_moon && theme == "night" && dist > rad * 0.78 && (col + row) % 2 == 0 {
+                                        grid.write(col as i64, row as i64, '.', moon_glow, 97.5);
+                                    }
+                                } else if !is_day_moon && self.astro.moon_illum > 0.12 && (col + row) % 2 == 0 {
+                                    let g = (1.0 - (dist - rad) / (glow_r - rad)).max(0.0)
+                                        * (0.4 + 0.6 * self.astro.moon_illum);
+                                    if g > 0.28 {
+                                        grid.write(
+                                            col as i64,
+                                            row as i64,
+                                            if g > 0.58 { ':' } else { '.' },
+                                            moon_glow,
+                                            97.5,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                BackgroundLayerSpec::Clouds {
+                    stretch,
+                    threshold_offset,
+                } => {
+                    let st = stretch.unwrap_or(if theme == "sunset" || theme == "morning" {
+                        1.55
+                    } else {
+                        2.2
+                    });
+                    let base_thr = match theme {
+                        "day" => 0.46,
+                        "sunset" => 0.53,
+                        "morning" => 0.54,
+                        _ => 0.68,
+                    } + threshold_offset;
+                    let shift = match self.weather.kind {
+                        WKind::Rain => -0.22,
+                        WKind::Cloudy => -0.17,
+                        WKind::Snow => -0.15,
+                        WKind::Clear => (0.25 - self.weather.cloud) * 0.12,
+                    };
+                    let thr = clamp(base_thr + shift, 0.24, 0.76);
+                    let ramp = [
+                        pal.cloud_shade,
+                        lerp_rgb(pal.cloud_shade, pal.cloud_light, 0.25),
+                        lerp_rgb(pal.cloud_shade, pal.cloud_light, 0.5),
+                        lerp_rgb(pal.cloud_shade, pal.cloud_light, 0.75),
+                        pal.cloud_light,
+                    ];
+                    let carve_bright = (theme == "day" || theme == "morning") && self.weather.kind == WKind::Clear;
+                    for row in 0..horizon_row {
+                        let ny = row as f64 / horizon_row.saturating_sub(1).max(1) as f64;
+                        let band_mask = ((ny * 1.12).min(1.0) * std::f64::consts::PI).sin();
+                        let row_sky = sample_sky_row_color(&pal, ny);
+                        let mut sky_density = if has_sky {
+                            let mut s = sky_density_curve(0.45, 0.12, ny, Some(theme));
+                            if matches!(self.weather.kind, WKind::Rain | WKind::Cloudy) {
+                                s *= 0.65;
+                            }
+                            s
+                        } else {
+                            0.0
+                        };
+                        let _ = &mut sky_density;
+                        for col in 0..cols {
+                            let nx = col as f64 / cols as f64;
+                            let raw_cloud = if band_mask >= 0.14 || self.weather.kind != WKind::Clear {
+                                cloud_density(nx, ny, t, st) * (0.62 + 0.38 * band_mask.max(0.2))
+                            } else {
+                                0.0
+                            };
+                            if raw_cloud > thr {
+                                let strength = ((raw_cloud - thr) / (1.0 - thr)).min(1.0);
+                                if carve_bright {
+                                    if ny > 0.44 || strength < 0.42 {
+                                        let rw = if strength < 0.42 {
+                                            0.24 + (0.42 - strength) * 0.5
+                                        } else {
+                                            (ny - 0.38) * 0.65
+                                        };
+                                        let ch = glyph_for(rw.min(0.46), col, row);
+                                        if ch != ' ' {
+                                            grid.write(
+                                                col as i64,
+                                                row as i64,
+                                                ch,
+                                                ramp[if ny > 0.55 { 0 } else { 1 }],
+                                                97.0,
+                                            );
+                                        }
+                                    }
+                                    continue;
+                                } else {
+                                    let lit_bias = if self.weather.kind == WKind::Rain {
+                                        strength * 0.22
+                                    } else if theme == "sunset" {
+                                        ny * 0.68 + strength * 0.45
+                                    } else {
+                                        (1.0 - ny) * 0.55 + strength * 0.55
+                                    };
+                                    let tidx = (lit_bias * 4.0).round().clamp(0.0, 4.0) as usize;
+                                    let max_w = match self.weather.kind {
+                                        WKind::Rain => 0.54,
+                                        WKind::Cloudy => 0.46,
+                                        _ if theme == "sunset" => 0.66,
+                                        _ if theme == "light" => 0.34,
+                                        _ => 0.36,
+                                    };
+                                    let ch = glyph_for(strength * max_w, col, row);
+                                    if ch != ' ' {
+                                        grid.write(col as i64, row as i64, ch, ramp[tidx], 97.0);
+                                        continue;
+                                    }
+                                }
+                            }
+                            if sky_density > 0.03 {
+                                let ch = sky_wash_glyph(sky_density, col, row);
+                                if ch != ' ' {
+                                    grid.write(col as i64, row as i64, ch, row_sky, 99.5);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                BackgroundLayerSpec::Hills {
+                    far,
+                    near,
+                    crest_glyphs,
+                    fill_far,
+                    fill_near,
+                } => {
+                    let eval = |c: &HillCurveSpec, nx: f64| {
+                        (nx * c.freq1 + c.phase1).sin() * c.amp1
+                            + (nx * c.freq2 + c.phase2).cos() * c.amp2
+                            + c.base
+                    };
+                    for col in 0..cols {
+                        let nx = col as f64 / cols as f64;
+                        let far_top = (((horizon_y - eval(far, nx)) * rows as f64).floor() as usize).max(2);
+                        let near_top = near
+                            .as_ref()
+                            .map(|n| (((horizon_y - eval(n, nx)) * rows as f64).floor() as usize).max(2))
+                            .unwrap_or(horizon_row);
+                        for row in far_top..horizon_row {
+                            let is_near = row >= near_top;
+                            let hcol = if is_near { pal.accent_near } else { pal.accent_far };
+                            let ch = if row == near_top || row == far_top {
+                                if col % 3 == 0 { crest_glyphs[0] } else { crest_glyphs[1] }
+                            } else if is_near {
+                                fill_near[(row + col) % 2]
+                            } else {
+                                *fill_far
+                            };
+                            grid.write(
+                                col as i64,
+                                row as i64,
+                                ch,
+                                hcol,
+                                if is_near { 92.0 } else { 95.0 },
+                            );
+                        }
+                    }
+                }
+
+                BackgroundLayerSpec::WaterSurface {
+                    surface_y,
+                    wave_amp,
+                    wave_freq,
+                    caustic_rays,
+                    ray_count,
+                    color_slot,
+                } => {
+                    let surf_row = ((rows as f64 * surface_y).round() as usize)
+                        .clamp(2, rows.saturating_sub(6));
+                    let wc = resolve_color_slot(&pal, color_slot);
+                    for col in 0..cols {
+                        let w = ((col as f64 * wave_freq + t * 1.9).sin() * wave_amp).round() as i64;
+                        let r = surf_row as i64 + w;
+                        let ch = if (col + (t * 3.0).floor() as usize) % 3 == 0 { '~' } else { '-' };
+                        grid.write(col as i64, r, ch, pal.celestial, 93.0);
+                        if (r + 1) < rows as i64 {
+                            grid.write(col as i64, r + 1, '.', wc, 96.0);
+                        }
+                    }
+                    if *caustic_rays {
+                        let rc = (*ray_count).max(1);
+                        let depth_rows = (rows as f64 * 0.48).floor() as usize;
+                        for k in 0..rc {
+                            let base_x =
+                                ((k as f64 + 0.5) / rc as f64 + (t * 0.4 + k as f64).sin() * 0.03)
+                                    * cols as f64;
+                            for dr in (1..depth_rows).step_by(2) {
+                                let c = (base_x + dr as f64 * 0.32).round() as i64;
+                                let r = surf_row as i64 + dr as i64;
+                                grid.write(
+                                    c,
+                                    r,
+                                    if dr % 4 == 0 { '/' } else { ':' },
+                                    pal.celestial_glow,
+                                    97.5,
+                                );
+                            }
+                        }
+                    }
+                }
+
+                BackgroundLayerSpec::Seaweed { strands, color_slot } => {
+                    let bot_row = ((rows as f64 * self.space.floor_bottom_y()).round() as usize).min(rows - 1);
+                    let col_rgb = resolve_color_slot(&pal, color_slot);
+                    for (i, st) in strands.iter().enumerate() {
+                        let base_col = (st.x * cols as f64).round() as i64;
+                        let h_rows = ((st.height * rows as f64).round() as usize).max(2);
+                        for dr in 0..h_rows {
+                            let row = bot_row as i64 - dr as i64;
+                            if row < 1 {
+                                break;
+                            }
+                            let phase = st.phase.unwrap_or(i as f64 * 1.1);
+                            let sway = (dr as f64 * 0.52 - t * st.sway_freq + phase).sin();
+                            let off = (sway * st.sway_amp * (dr as f64 / h_rows as f64)).round() as i64;
+                            let ch = if sway >= 0.0 { st.glyphs[1] } else { st.glyphs[0] };
+                            grid.write(base_col + off, row, ch, col_rgb, 91.0);
+                        }
+                    }
+                }
+
+                BackgroundLayerSpec::RoomFrame {
+                    wall_bottom_y,
+                    floor_pattern,
+                    window,
+                } => {
+                    let wb = ((rows as f64 * wall_bottom_y.unwrap_or(horizon_y)).round() as usize)
+                        .clamp(4, rows.saturating_sub(4));
+                    for col in 0..cols {
+                        grid.write(col as i64, wb as i64, '=', pal.mono_mid, 95.0);
+                    }
+                    let max_r = (rows as f64 * 0.94).floor() as usize;
+                    for row in (wb + 1)..max_r {
+                        for col in 0..cols {
+                            match floor_pattern.as_str() {
+                                "tatami" => {
+                                    let is_joint = row == wb + ((rows - wb) * 45) / 100;
+                                    if is_joint {
+                                        grid.write(col as i64, row as i64, '-', pal.mono_muted, 96.0);
+                                    } else if col == cols / 4 || col == (cols * 3) / 4 {
+                                        grid.write(col as i64, row as i64, '|', pal.mono_muted, 96.0);
+                                    } else if (row + col) % 7 == 0 && hash_cell(col, row) > 0.7 {
+                                        grid.write(col as i64, row as i64, '.', pal.ground, 97.0);
+                                    }
+                                }
+                                "wood" => {
+                                    if (row - wb) % 3 == 0 {
+                                        grid.write(col as i64, row as i64, '-', pal.ground, 96.0);
+                                    } else if (col + row * 9) % 18 == 0 {
+                                        grid.write(col as i64, row as i64, '|', pal.ground, 96.0);
+                                    }
+                                }
+                                "tile" => {
+                                    if (row - wb) % 3 == 0 {
+                                        grid.write(col as i64, row as i64, if col % 6 == 0 { '+' } else { '-' }, pal.ground, 96.0);
+                                    } else if col % 6 == 0 {
+                                        grid.write(col as i64, row as i64, '|', pal.ground, 96.0);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    if let Some(w) = window {
+                        let c0 = ((w.x0 * cols as f64).floor() as usize).max(2);
+                        let c1 = ((w.x1 * cols as f64).ceil() as usize).min(cols.saturating_sub(3));
+                        let r0 = ((w.y0 * rows as f64).floor() as usize).max(1);
+                        let r1 = ((w.y1 * rows as f64).ceil() as usize).min(wb.saturating_sub(1));
+                        if c1 > c0 + 1 && r1 > r0 + 1 {
+                            let mid_c = (c0 + c1) / 2;
+                            let mid_r = (r0 + r1) / 2;
+                            if w.show_sky {
+                                for row in (r0 + 1)..r1 {
+                                    let ny = (row - r0) as f64 / (r1 - r0).max(1) as f64;
+                                    let sky_rgb = sample_sky_row_color(&pal, ny);
+                                    for col in (c0 + 1)..c1 {
+                                        let nx = (col - c0) as f64 / (c1 - c0).max(1) as f64;
+                                        if theme == "night" && hash_cell(col * 3, row * 5) > 0.94 {
+                                            grid.write(col as i64, row as i64, '*', pal.celestial, 97.0);
+                                        } else if theme != "night"
+                                            && ((nx - 0.72) * 1.4).hypot(ny - 0.28) < 0.16
+                                        {
+                                            grid.write(col as i64, row as i64, 'o', pal.celestial, 97.0);
+                                        } else {
+                                            let ch = sky_wash_glyph(0.26 + ny * 0.22, col, row);
+                                            if ch != ' ' {
+                                                grid.write(col as i64, row as i64, ch, sky_rgb, 98.5);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            for col in c0..=c1 {
+                                let ch = if col == c0 || col == c1 { '+' } else { '-' };
+                                grid.write(col as i64, r0 as i64, ch, pal.mono_mid, 93.0);
+                                grid.write(col as i64, r1 as i64, ch, pal.mono_mid, 93.0);
+                                if w.mullions && r1 - r0 >= 5 {
+                                    grid.write(col as i64, mid_r as i64, ch, pal.mono_muted, 94.0);
+                                }
+                            }
+                            for row in (r0 + 1)..r1 {
+                                grid.write(c0 as i64, row as i64, '|', pal.mono_mid, 93.0);
+                                grid.write(c1 as i64, row as i64, '|', pal.mono_mid, 93.0);
+                                if w.mullions && c1 - c0 >= 8 {
+                                    grid.write(
+                                        mid_c as i64,
+                                        row as i64,
+                                        if row == mid_r { '+' } else { '|' },
+                                        pal.mono_muted,
+                                        94.0,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+
+                BackgroundLayerSpec::GroundScatter {
+                    density_far,
+                    density_near,
+                    glyphs,
+                    accent_glyph,
+                    accent_chance,
+                    color_slot,
+                } => {
+                    let gc = resolve_color_slot(&pal, color_slot);
+                    for sp in &self.specks {
+                        let col = (sp.x * cols as f64).floor() as i64;
+                        let row = ((horizon_y + sp.z * (0.88 - horizon_y)) * rows as f64).floor() as i64;
+                        let ch = if self.weather.kind == WKind::Snow {
+                            if sp.ch == '.' { '*' } else { '.' }
+                        } else {
+                            sp.ch
+                        };
+                        let col_rgb = if self.weather.kind == WKind::Snow && pal.is_dark {
+                            pal.celestial
+                        } else {
+                            gc
+                        };
+                        grid.write(col, row, ch, col_rgb, 96.0);
+                    }
+                    let cover = if self.weather.kind == WKind::Snow { 0.45 } else { 1.0 };
+                    let last_row = (rows as f64 * 0.9).floor() as usize;
+                    for row in (horizon_row + 1)..last_row {
+                        let ny = (row as f64 / rows as f64 - horizon_y) / (0.9 - horizon_y).max(0.05);
+                        if ny <= 0.0 {
+                            continue;
+                        }
+                        let density = (density_far + ny.powf(1.25) * density_near) * cover;
+                        for col in 0..cols {
+                            if hash_cell(col, row) > density {
+                                continue;
+                            }
+                            let r = hash_cell(col + 37, row + 19);
+                            let (ch, tint) = if r > 1.0 - accent_chance {
+                                (*accent_glyph, pal.mono_mid)
+                            } else {
+                                let gi = ((r * glyphs.len() as f64).floor() as usize).min(glyphs.len() - 1);
+                                (glyphs[gi], gc)
+                            };
+                            grid.write(col as i64, row as i64, ch, tint, 96.0);
+                        }
+                    }
+                }
+
+                BackgroundLayerSpec::HorizonLine {
+                    glyph,
+                    step,
+                    color_slot,
+                } => {
+                    let lc = resolve_color_slot(&pal, color_slot);
+                    for col in (1..cols.saturating_sub(1)).step_by((*step).max(1)) {
+                        grid.write(col as i64, horizon_row as i64, *glyph, lc, 96.5);
+                    }
+                }
+
+                BackgroundLayerSpec::Motes {
+                    count,
+                    glyphs,
+                    themes,
+                    y_range,
+                    drift,
+                    speed,
+                    color_slot,
+                } => {
+                    let allowed = themes
+                        .as_ref()
+                        .is_none_or(|ts| ts.iter().any(|x| x == theme));
+                    if !allowed {
+                        continue;
+                    }
+                    if drift == "firefly" && self.weather.kind == WKind::Rain {
+                        continue;
+                    }
+                    let mc = resolve_color_slot(&pal, color_slot);
+                    let limit = (*count).min(self.fireflies.len());
+                    let span = (y_range[1] - y_range[0]).max(0.1);
+                    for ff in self.fireflies.iter().take(limit) {
+                        let (fx, fy, intensity) = match drift.as_str() {
+                            "bubble" => (
+                                ff.x + (t * 1.4 * ff.speed + ff.phase).sin() * 0.018,
+                                y_range[1] - ((ff.y + t * 0.14 * speed * ff.speed) % span),
+                                1.0,
+                            ),
+                            "dust" | "petal" => (
+                                (ff.x + t * 0.03 * speed * ff.speed) % 1.0,
+                                y_range[0] + ((ff.y + t * 0.02 * speed) % span),
+                                0.65 + 0.35 * (t + ff.phase).sin(),
+                            ),
+                            _ => {
+                                let pulse = 0.5 + 0.5 * (t * 1.15 * ff.speed + ff.phase).sin();
+                                if pulse < 0.35 {
+                                    continue;
+                                }
+                                (
+                                    ff.x + (t * 0.26 * ff.speed + ff.phase).sin() * 0.032,
+                                    y_range[0]
+                                        + (ff.y % span)
+                                        + (t * 0.34 * ff.speed + ff.phase).cos() * 0.018,
+                                    pulse,
+                                )
+                            }
+                        };
+                        let col = (fx * cols as f64).round() as i64;
+                        let row = (fy * rows as f64).round() as i64;
+                        let ch = if intensity > 0.76 {
+                            glyphs[0]
+                        } else {
+                            glyphs[(glyphs.len() - 1).min(1)]
+                        };
+                        grid.write(
+                            col,
+                            row,
+                            ch,
+                            (
+                                (mc.0 as f64 * intensity).round() as u8,
+                                (mc.1 as f64 * intensity).round() as u8,
+                                (mc.2 as f64 * intensity).round() as u8,
+                            ),
+                            90.0,
+                        );
+                    }
+                }
+
+                BackgroundLayerSpec::Precipitation => {
+                    let snow_fresh = if pal.is_dark { pal.celestial } else { pal.mono_mid };
+                    let snow_melt = if pal.is_dark { pal.celestial_glow } else { pal.mono_muted };
+                    for p in &self.snow_patches {
+                        let col = (p.x * cols as f64).floor() as i64;
+                        let row = ((horizon_y + p.z * (0.9 - horizon_y)) * rows as f64).floor() as i64;
+                        if p.age < p.hold_dur {
+                            grid.write(col, row, p.ch, snow_fresh, 91.0);
+                        } else {
+                            let mt = (p.age - p.hold_dur) / p.melt_dur.max(0.01);
+                            let ch = if mt < 0.35 { ':' } else if mt < 0.72 { '.' } else { '\'' };
+                            grid.write(col, row, ch, snow_melt, 92.0);
+                        }
+                    }
+                    let rip_col = if pal.is_dark { pal.celestial_glow } else { pal.cloud_shade };
+                    for r in &self.rain_ripples {
+                        let rt = r.age / r.max_age.max(0.01);
+                        let col = (r.x * cols as f64).floor() as i64;
+                        let row = ((horizon_y + r.z * (0.88 - horizon_y)) * rows as f64).floor() as i64;
+                        let ch = if rt < 0.3 { '.' } else if rt < 0.68 { 'o' } else { '~' };
+                        grid.write(col, row, ch, rip_col, 89.0);
+                    }
+                    match self.weather.kind {
+                        WKind::Rain => {
+                            let drop_count = ((cols as f64 * 0.14).round() as usize).max(10);
+                            for i in 0..drop_count {
+                                let seed = (i as u32).wrapping_mul(2_654_435_761);
+                                let spd = 0.3 + ((seed & 63) as f64 / 63.0) * 0.18;
+                                let x0 = ((seed >> 6) & 1023) as f64 / 1024.0;
+                                let y0 = ((seed >> 16) & 1023) as f64 / 1024.0;
+                                let fall = (y0 + t * spd) % 1.0;
+                                let col = (((x0 - fall * 0.06 + 1.0) % 1.0) * cols as f64).floor() as i64;
+                                let row = (fall * rows as f64).floor() as i64;
+                                let front = i % 5 == 0;
+                                grid.write(
+                                    col,
+                                    row,
+                                    if front { '/' } else { '\'' },
+                                    rip_col,
+                                    if front { 4.0 } else { 88.0 },
+                                );
+                            }
+                        }
+                        WKind::Snow => {
+                            let snow_col = if pal.is_dark { pal.celestial } else { pal.mono_mid };
+                            let flake_count = ((cols as f64 * 0.24).round() as usize).max(16);
+                            for i in 0..flake_count {
+                                let seed = (i as u32).wrapping_mul(1_597_334_677);
+                                let spd = 0.065 + ((seed & 63) as f64 / 63.0) * 0.05;
+                                let x0 = ((seed >> 6) & 1023) as f64 / 1024.0;
+                                let y0 = ((seed >> 16) & 1023) as f64 / 1024.0;
+                                let phase = ((seed >> 24) & 255) as f64 / 40.0;
+                                let fall = (y0 + t * spd) % 1.0;
+                                let sway = (t * 0.65 + phase).sin() * 0.026;
+                                let col = (((x0 + sway + 1.0) % 1.0) * cols as f64).floor() as i64;
+                                let row = (fall * rows as f64).floor() as i64;
+                                let front = i % 4 == 0;
+                                let ch = if front { '*' } else if i % 3 == 0 { '+' } else { '.' };
+                                grid.write(
+                                    col,
+                                    row,
+                                    ch,
+                                    snow_col,
+                                    if front { 4.0 } else { 88.0 },
+                                );
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+
+                BackgroundLayerSpec::AsciiProps { items } => {
+                    for item in items {
+                        if let Some(ts) = &item.themes {
+                            if !ts.iter().any(|x| x == theme) {
+                                continue;
+                            }
+                        }
+                        let pc = resolve_color_slot(&pal, &item.color_slot);
+                        let h = item.lines.len();
+                        let max_w = item.lines.iter().map(|s| s.chars().count()).max().unwrap_or(0);
+                        let base_col = (item.x * cols as f64 - max_w as f64 * 0.5).round() as i64;
+                        let raw_row = (item.y * rows as f64).round() as i64;
+                        let top_row = match item.anchor.as_str() {
+                            "top" => raw_row,
+                            "center" => raw_row - (h as i64) / 2,
+                            _ => raw_row - h as i64,
+                        };
+                        for (r, line) in item.lines.iter().enumerate() {
+                            for (c, ch) in line.chars().enumerate() {
+                                if ch != ' ' {
+                                    grid.write(base_col + c as i64, top_row + r as i64, ch, pc, item.depth);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

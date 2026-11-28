@@ -1,0 +1,18 @@
+[package]
+name = "ascii-engine"
+version = "0.1.0"
+edition = "2021"
+description = "Data-driven 3D SDF ASCII scene engine and terminal CLI"
+license = "MIT"
+repository = "https://github.com/shibadogcap/ascii-engine"
+
+[lib]
+name = "ascii_engine"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ascii-engine"
+path = "src/main.rs"
+
+[dependencies]
+crossterm = "0.28"

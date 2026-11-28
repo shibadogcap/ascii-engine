@@ -1,0 +1,48 @@
+{
+  "name": "ascii-engine",
+  "version": "0.1.0",
+  "description": "Data-driven 3D SDF ASCII scene engine for Canvas/Web & Headless Node. Zero runtime dependencies.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./element": {
+      "types": "./dist/types/element.d.ts",
+      "import": "./dist/element.js"
+    },
+    "./astro": "./astro/AsciiScene.astro",
+    "./react": {
+      "types": "./dist/types/react.d.ts",
+      "import": "./src/react.tsx"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "astro",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node build.mjs && tsc -p tsconfig.types.json",
+    "build:lib": "node build.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "react": ">=18"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.0"
+  }
+}

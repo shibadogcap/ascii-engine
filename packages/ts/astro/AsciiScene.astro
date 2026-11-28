@@ -1,0 +1,99 @@
+---
+import type {
+  BackgroundStyle,
+  CharacterRenderStyle,
+  SceneTheme,
+  WeatherOption,
+} from "../src/types";
+
+export interface Props {
+  species?: string;
+  variant?: string;
+  background?: string;
+  theme?: SceneTheme;
+  date?: string;
+  time?: string;
+  weather?: WeatherOption;
+  bgStyle?: BackgroundStyle;
+  characterStyle?: CharacterRenderStyle;
+  shibaStyle?: CharacterRenderStyle;
+  coat?: string;
+  behavior?: string;
+  cellHeight?: number | "auto";
+  width?: number;
+  height?: number;
+  dpr?: number;
+  still?: boolean;
+  pointer?: boolean;
+  pauseWhenHidden?: boolean;
+  respectReducedMotion?: boolean;
+  seed?: number;
+  lat?: number;
+  lon?: number;
+  class?: string;
+  style?: string;
+  ariaLabel?: string;
+}
+
+const {
+  species = "shiba",
+  variant,
+  background = "outdoor",
+  theme = "auto",
+  date,
+  time,
+  weather = "auto",
+  bgStyle = "scenic",
+  characterStyle,
+  shibaStyle = "full",
+  coat = "aka",
+  behavior,
+  cellHeight = "auto",
+  width,
+  height,
+  dpr,
+  still = false,
+  pointer = true,
+  pauseWhenHidden = true,
+  respectReducedMotion = true,
+  seed,
+  lat,
+  lon,
+  class: className = "",
+  style = "width: 100%; height: 360px;",
+  ariaLabel = "Animated ASCII Scene",
+} = Astro.props;
+---
+
+<ascii-scene
+  class={className}
+  style={style}
+  aria-label={ariaLabel}
+  species={species}
+  variant={variant ?? coat}
+  background={background}
+  theme={theme}
+  date={date}
+  time={time}
+  weather={weather}
+  bg-style={bgStyle}
+  character-style={characterStyle ?? shibaStyle}
+  shiba-style={characterStyle ?? shibaStyle}
+  coat={variant ?? coat}
+  behavior={behavior}
+  cell-height={String(cellHeight)}
+  width={width !== undefined ? String(width) : undefined}
+  height={height !== undefined ? String(height) : undefined}
+  dpr={dpr !== undefined ? String(dpr) : undefined}
+  still={still ? "true" : undefined}
+  pointer={pointer ? "true" : "false"}
+  pause-when-hidden={pauseWhenHidden ? "true" : "false"}
+  respect-reduced-motion={respectReducedMotion ? "true" : "false"}
+  seed={seed !== undefined ? String(seed) : undefined}
+  lat={lat !== undefined ? String(lat) : undefined}
+  lon={lon !== undefined ? String(lon) : undefined}
+></ascii-scene>
+
+<script>
+  import "../src/element";
+</script>

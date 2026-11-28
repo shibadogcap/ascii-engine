@@ -1,0 +1,221 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/shibadogcap/ascii-engine/schemas/animal.schema.json",
+  "title": "AnimalSpecV1",
+  "description": "Declarative 3D SDF animal definition shared by ascii-engine TypeScript and Rust runtimes.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "id",
+    "label",
+    "locomotion",
+    "defaultVariant",
+    "rig",
+    "geometry",
+    "materials",
+    "variants"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"
+    },
+    "label": {
+      "type": "object",
+      "required": ["en"],
+      "properties": {
+        "en": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "ja": { "type": "string", "minLength": 1, "maxLength": 64 }
+      }
+    },
+    "description": { "type": "string", "maxLength": 240 },
+    "locomotion": {
+      "type": "string",
+      "enum": ["quadruped", "biped", "swim", "hover"]
+    },
+    "defaultSize": { "type": "number", "minimum": 0.2, "maximum": 3.0, "default": 1.0 },
+    "defaultVariant": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$" },
+    "bounds": {
+      "type": "object",
+      "properties": {
+        "boundRadius": { "type": "number", "minimum": 0.3, "maximum": 3.0, "default": 0.96 },
+        "midY": { "type": "number", "minimum": -1.0, "maximum": 2.0, "default": 0.46 },
+        "napMidYDrop": { "type": "number", "minimum": -0.5, "maximum": 1.0, "default": 0.16 },
+        "hitRadius": { "type": "number", "minimum": 0.1, "maximum": 2.0, "default": 0.5 },
+        "overlapRadius": { "type": "number", "minimum": 0.1, "maximum": 2.0, "default": 0.68 },
+        "shadow": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean", "default": true },
+            "rxMin": { "type": "number", "minimum": 0.02, "maximum": 1.5 },
+            "rxSpan": { "type": "number", "minimum": 0, "maximum": 1.5 },
+            "ryMin": { "type": "number", "minimum": 0.02, "maximum": 1.0 },
+            "rySpan": { "type": "number", "minimum": 0, "maximum": 1.0 }
+          }
+        }
+      }
+    },
+    "accessories": {
+      "type": "object",
+      "properties": {
+        "collar": {
+          "type": "object",
+          "properties": {
+            "enabledByDefault": { "type": "boolean", "default": true },
+            "material": { "type": "string" },
+            "bellMaterial": { "type": "string" },
+            "radius": { "type": "number", "minimum": 0.02, "maximum": 0.5 },
+            "halfWidth": { "type": "number", "minimum": 0.005, "maximum": 0.2 },
+            "bellRadius": { "type": "number", "minimum": 0.005, "maximum": 0.15 },
+            "bellOffset": { "type": "number", "minimum": 0.02, "maximum": 0.5 },
+            "maxBoundDist2": { "type": "number", "minimum": 0.01, "maximum": 0.5 }
+          }
+        }
+      }
+    },
+    "rig": {
+      "type": "object",
+      "required": ["spine"],
+      "properties": {
+        "pawY": { "type": "number", "minimum": 0.0, "maximum": 0.5, "default": 0.035 },
+        "spine": {
+          "type": "object",
+          "required": ["hip", "chest", "head"],
+          "properties": {
+            "hip": { "$ref": "#/$defs/vec2" },
+            "chest": { "$ref": "#/$defs/vec2" },
+            "head": { "$ref": "#/$defs/vec2" },
+            "waistArch": { "type": "number", "default": 0.014 },
+            "neckT": { "type": "number", "minimum": 0.1, "maximum": 0.9, "default": 0.52 },
+            "tailBaseOffset": { "$ref": "#/$defs/vec2" },
+            "bendHipZ": { "type": "number", "default": -0.12 },
+            "bendWaistZ": { "type": "number", "default": -0.04 },
+            "bendChestZ": { "type": "number", "default": 0.09 },
+            "bendHeadZ": { "type": "number", "default": 0.26 },
+            "headYawScale": { "type": "number", "default": 1.15 },
+            "baseHeadPitch": { "type": "number", "default": 0.03 },
+            "breathFreq": { "type": "number", "default": 2.8 },
+            "napBreathFreq": { "type": "number", "default": 1.8 },
+            "breathAmp": { "type": "number", "default": 0.005 }
+          }
+        },
+        "quadruped": { "type": "object" },
+        "biped": { "type": "object" },
+        "swim": { "type": "object" },
+        "hover": { "type": "object" },
+        "poses": {
+          "type": "object",
+          "additionalProperties": { "type": "object" }
+        }
+      }
+    },
+    "geometry": {
+      "type": "object",
+      "required": ["parts"],
+      "properties": {
+        "headBoundR2": { "type": "number", "minimum": 0.04, "maximum": 2.0, "default": 0.34 },
+        "headBlendK": { "type": "number", "minimum": 0.0, "maximum": 0.4, "default": 0.055 },
+        "parts": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "required": ["id", "space", "shape", "op"],
+            "properties": {
+              "id": { "type": "string" },
+              "space": { "type": "string", "enum": ["body", "head", "ear"] },
+              "shape": { "type": "string", "enum": ["round_cone", "capsule", "ellipsoid", "sphere"] },
+              "op": { "type": "string", "enum": ["smin", "union"] },
+              "k": { "type": "number", "minimum": 0.001, "maximum": 0.5 },
+              "mirrorZ": { "type": "boolean", "default": false },
+              "when": { "type": "string", "enum": ["always", "tongue", "not_nap"], "default": "always" },
+              "scale": { "$ref": "#/$defs/vec3" },
+              "pivot": { "$ref": "#/$defs/vec3" }
+            }
+          }
+        },
+        "tail": {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["none", "curled", "s_curve", "fan_fin", "plume", "stub"] },
+            "segments": { "type": "integer", "minimum": 1, "maximum": 16, "default": 7 },
+            "radiusStart": { "type": "number", "minimum": 0.005, "maximum": 0.25 },
+            "radiusEnd": { "type": "number", "minimum": 0.003, "maximum": 0.25 },
+            "blendK": { "type": "number", "minimum": 0.005, "maximum": 0.25 }
+          }
+        }
+      }
+    },
+    "materials": {
+      "type": "object",
+      "required": ["slots"],
+      "properties": {
+        "slots": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+              "name": { "type": "string", "pattern": "^[a-zA-Z0-9_]{1,24}$" },
+              "isPrimary": { "type": "boolean" },
+              "isInk": { "type": "boolean" },
+              "tonalDark": { "type": "number", "minimum": -0.6, "maximum": 0.6 },
+              "tonalLight": { "type": "number", "minimum": -0.6, "maximum": 0.6 }
+            }
+          }
+        },
+        "face": { "type": "object" },
+        "markings": { "type": "array", "maxItems": 64 }
+      }
+    },
+    "variants": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "required": ["label", "palettes"],
+        "properties": {
+          "label": {
+            "type": "object",
+            "required": ["en"],
+            "properties": {
+              "en": { "type": "string" },
+              "ja": { "type": "string" }
+            }
+          },
+          "palettes": {
+            "type": "object",
+            "required": ["day"]
+          }
+        }
+      }
+    },
+    "behavior": { "type": "object" }
+  },
+  "$defs": {
+    "vec2": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "vec3": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "rgb": {
+      "type": "array",
+      "items": { "type": "integer", "minimum": 0, "maximum": 255 },
+      "minItems": 3,
+      "maxItems": 3
+    }
+  }
+}
