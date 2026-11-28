@@ -75,6 +75,7 @@ pub struct PeerSnapshot {
 pub struct ActorBounds {
     pub screen_x: f64,
     pub ground_y: f64,
+    pub center_y: f64,
     pub scale_px: f64,
     pub hit_radius_px: f64,
     pub overlap_radius_px: f64,

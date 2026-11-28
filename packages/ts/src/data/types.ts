@@ -105,6 +105,14 @@ export interface QuadrupedRigSpec {
     maxLift?: number;
     liftMaxSpeed?: number;
     tetherRadius?: number;
+    mode?: "walk" | "gallop" | "bound";
+    gallopThreshold?: number;
+    boundCycleSec?: number;
+    boundHeight?: number;
+    boundPitchAmp?: number;
+    boundCrouch?: number;
+    boundLeadLag?: number;
+    boundFlightDuty?: number;
   };
   legRadii: {
     frontUpper: readonly [number, number];
@@ -164,6 +172,10 @@ export interface SwimRigSpec {
   bobFreq: number;
   undulateFreq: number;
   undulateAmp: number;
+  depthRange?: Vec2Tuple;
+  verticalSpeed?: number;
+  pitchGain?: number;
+  bankGain?: number;
   fins?: SwimFinSpec[];
 }
 
@@ -173,6 +185,13 @@ export interface HoverRigSpec {
   bobFreq: number;
   wingFlapFreq: number;
   wingFlapAmp: number;
+  flightAltitudeRange?: Vec2Tuple;
+  verticalSpeed?: number;
+  glideThreshold?: number;
+  pitchGain?: number;
+  bankGain?: number;
+  canPerch?: boolean;
+  foldedWingTip?: Vec3Tuple;
   wing?: {
     rootOffset: Vec3Tuple;
     tipOffset: Vec3Tuple;

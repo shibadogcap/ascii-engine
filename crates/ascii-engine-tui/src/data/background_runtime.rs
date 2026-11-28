@@ -1130,65 +1130,228 @@ impl SceneBackground for DataSceneBackground {
                     floor_pattern,
                     window,
                 } => {
-                    let wb = ((rows as f64 * wall_bottom_y.unwrap_or(horizon_y)).round() as usize)
-                        .clamp(4, rows.saturating_sub(4));
-                    for col in 0..cols {
-                        grid.write(col as i64, wb as i64, '=', pal.mono_mid, 95.0);
-                    }
-                    let max_r = (rows as f64 * 0.94).floor() as usize;
-                    for row in (wb + 1)..max_r {
+                    let wall_bot = ((rows as f64 * wall_bottom_y.unwrap_or(horizon_y)).round() as usize)
+                        .clamp(5, rows.saturating_sub(5));
+                    let frame_col = pal.mono_muted;
+                    let trim_col = pal.mono_mid;
+                    let floor_rgb = pal.ground;
+                    let pat = floor_pattern.as_str();
+
+                    if pat != "tatami" {
                         for col in 0..cols {
-                            match floor_pattern.as_str() {
-                                "tatami" => {
-                                    let is_joint = row == wb + ((rows - wb) * 45) / 100;
-                                    if is_joint {
-                                        grid.write(col as i64, row as i64, '-', pal.mono_muted, 96.0);
-                                    } else if col == cols / 4 || col == (cols * 3) / 4 {
-                                        grid.write(col as i64, row as i64, '|', pal.mono_muted, 96.0);
-                                    } else if (row + col) % 7 == 0 && hash_cell(col, row) > 0.7 {
-                                        grid.write(col as i64, row as i64, '.', pal.ground, 97.0);
+                            grid.write(col as i64, wall_bot as i64, '=', trim_col, 95.0);
+                        }
+                        let max_r = (rows as f64 * 0.94).floor() as usize;
+                        for row in (wall_bot + 1)..max_r {
+                            for col in 0..cols {
+                                match pat {
+                                    "wood" => {
+                                        if (row - wall_bot) % 3 == 0 {
+                                            grid.write(col as i64, row as i64, '-', floor_rgb, 96.0);
+                                        } else if (col + row * 9) % 18 == 0 {
+                                            grid.write(col as i64, row as i64, '|', floor_rgb, 96.0);
+                                        }
+                                    }
+                                    "tile" => {
+                                        if (row - wall_bot) % 3 == 0 {
+                                            grid.write(col as i64, row as i64, if col % 6 == 0 { '+' } else { '-' }, floor_rgb, 96.0);
+                                        } else if col % 6 == 0 {
+                                            grid.write(col as i64, row as i64, '|', floor_rgb, 96.0);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        if let Some(w) = window {
+                            let c0 = ((w.x0 * cols as f64).floor() as usize).max(2);
+                            let c1 = ((w.x1 * cols as f64).ceil() as usize).min(cols.saturating_sub(3));
+                            let r0 = ((w.y0 * rows as f64).floor() as usize).max(1);
+                            let r1 = ((w.y1 * rows as f64).ceil() as usize).min(wall_bot.saturating_sub(1));
+                            if c1 > c0 + 1 && r1 > r0 + 1 {
+                                let mid_c = (c0 + c1) / 2;
+                                let mid_r = (r0 + r1) / 2;
+                                if w.show_sky {
+                                    for row in (r0 + 1)..r1 {
+                                        let ny = (row - r0) as f64 / (r1 - r0).max(1) as f64;
+                                        let sky_rgb = sample_sky_row_color(&pal, ny);
+                                        for col in (c0 + 1)..c1 {
+                                            let nx = (col - c0) as f64 / (c1 - c0).max(1) as f64;
+                                            if theme == "night" && hash_cell(col * 3, row * 5) > 0.94 {
+                                                grid.write(col as i64, row as i64, '*', pal.celestial, 97.0);
+                                            } else if theme != "night"
+                                                && ((nx - 0.72) * 1.4).hypot(ny - 0.28) < 0.16
+                                            {
+                                                grid.write(col as i64, row as i64, 'o', pal.celestial, 97.0);
+                                            } else {
+                                                let ch = sky_wash_glyph(0.26 + ny * 0.22, col, row);
+                                                if ch != ' ' {
+                                                    grid.write(col as i64, row as i64, ch, sky_rgb, 98.5);
+                                                }
+                                            }
+                                        }
                                     }
                                 }
-                                "wood" => {
-                                    if (row - wb) % 3 == 0 {
-                                        grid.write(col as i64, row as i64, '-', pal.ground, 96.0);
-                                    } else if (col + row * 9) % 18 == 0 {
-                                        grid.write(col as i64, row as i64, '|', pal.ground, 96.0);
+                                for col in c0..=c1 {
+                                    let ch = if col == c0 || col == c1 { '+' } else { '-' };
+                                    grid.write(col as i64, r0 as i64, ch, trim_col, 93.0);
+                                    grid.write(col as i64, r1 as i64, ch, trim_col, 93.0);
+                                    if w.mullions && r1 - r0 >= 5 {
+                                        grid.write(col as i64, mid_r as i64, ch, frame_col, 94.0);
                                     }
                                 }
-                                "tile" => {
-                                    if (row - wb) % 3 == 0 {
-                                        grid.write(col as i64, row as i64, if col % 6 == 0 { '+' } else { '-' }, pal.ground, 96.0);
-                                    } else if col % 6 == 0 {
-                                        grid.write(col as i64, row as i64, '|', pal.ground, 96.0);
+                                for row in (r0 + 1)..r1 {
+                                    grid.write(c0 as i64, row as i64, '|', trim_col, 93.0);
+                                    grid.write(c1 as i64, row as i64, '|', trim_col, 93.0);
+                                    if w.mullions && c1 - c0 >= 8 {
+                                        grid.write(
+                                            mid_c as i64,
+                                            row as i64,
+                                            if row == mid_r { '+' } else { '|' },
+                                            frame_col,
+                                            94.0,
+                                        );
                                     }
                                 }
-                                _ => {}
+                            }
+                        }
+                        continue;
+                    }
+
+                    // Rich 1-point perspective Japanese washitsu (tatami room)
+                    let ceil_row = ((rows as f64 * 0.09).round() as usize)
+                        .min(wall_bot.saturating_sub(5))
+                        .max(1);
+                    let left_col = ((cols as f64 * 0.09).round() as usize).max(4);
+                    let right_col = ((cols as f64 * 0.91).round() as usize).min(cols.saturating_sub(5));
+                    let vp_col = cols as f64 * 0.5;
+                    let vp_row = (((ceil_row + wall_bot) as f64 * 0.52).round() as usize).max(ceil_row + 1);
+                    let sun_beam_col = lerp_rgb(floor_rgb, pal.mote, if theme == "night" { 0.34 } else { 0.48 });
+                    let shoji_paper = lerp_rgb(
+                        pal.mono_mid,
+                        pal.mote,
+                        if theme == "sunset" || theme == "night" { 0.42 } else { 0.16 },
+                    );
+
+                    // 1. Ceiling (saobuchi ribs & top lintel)
+                    let vp_ceil_span = (vp_row.saturating_sub(ceil_row)).max(1) as f64;
+                    for r in 0..ceil_row {
+                        let t_ceil = (ceil_row - r) as f64 / vp_ceil_span;
+                        let c_edge_l = (left_col as f64 + (left_col as f64 - vp_col) * t_ceil).round() as i64;
+                        let c_edge_r = (right_col as f64 + (right_col as f64 - vp_col) * t_ceil).round() as i64;
+                        grid.write(c_edge_l, r as i64, '\\', trim_col, 94.0);
+                        grid.write(c_edge_r, r as i64, '/', trim_col, 94.0);
+                        for rib_frac in [0.28_f64, 0.5, 0.72] {
+                            let bx = left_col as f64 + (right_col.saturating_sub(left_col) as f64) * rib_frac;
+                            let rx = (bx + (bx - vp_col) * t_ceil).round() as i64;
+                            let sym = if rib_frac < 0.45 {
+                                '\\'
+                            } else if rib_frac > 0.55 {
+                                '/'
+                            } else {
+                                '|'
+                            };
+                            grid.write(rx, r as i64, sym, frame_col, 96.0);
+                        }
+                    }
+                    for col in left_col..=right_col.min(cols.saturating_sub(1)) {
+                        let ch = if col == left_col || col == right_col { '+' } else { '=' };
+                        grid.write(col as i64, ceil_row as i64, ch, trim_col, 94.0);
+                    }
+
+                    // 2. Corner posts & textured earthen plaster wall (jurakukabe)
+                    for row in (ceil_row + 1)..wall_bot {
+                        grid.write(left_col as i64, row as i64, '|', trim_col, 93.5);
+                        grid.write(right_col as i64, row as i64, '|', trim_col, 93.5);
+                        for col in (left_col + 1)..right_col {
+                            if (col + row * 3) % 5 == 0 && hash_cell(col, row) > 0.78 {
+                                grid.write(
+                                    col as i64,
+                                    row as i64,
+                                    if (col + row) % 2 == 0 { '.' } else { ',' },
+                                    frame_col,
+                                    98.8,
+                                );
                             }
                         }
                     }
+
+                    // Side wall wainscoting lines from corners toward viewer
+                    let wain_row = ceil_row + ((wall_bot.saturating_sub(ceil_row) as f64) * 0.4).round() as usize;
+                    if wain_row > ceil_row && wain_row < wall_bot {
+                        for col in 0..left_col {
+                            grid.write(col as i64, wain_row as i64, '-', frame_col, 95.5);
+                        }
+                        for col in (right_col + 1)..cols {
+                            grid.write(col as i64, wain_row as i64, '-', frame_col, 95.5);
+                        }
+                    }
+
+                    // Floor edge perspective boundaries & baseboard (shikii)
+                    for col in left_col..=right_col.min(cols.saturating_sub(1)) {
+                        let ch = if col == left_col || col == right_col { '+' } else { '=' };
+                        grid.write(col as i64, wall_bot as i64, ch, trim_col, 94.0);
+                    }
+
+                    // 3. Shoji yukimi window with outer sliding paper screens & live central garden view
+                    let mut win_c0 = ((window.as_ref().map(|w| w.x0).unwrap_or(0.34) * cols as f64).floor() as usize)
+                        .max(left_col + 3);
+                    let mut win_c1 = ((window.as_ref().map(|w| w.x1).unwrap_or(0.86) * cols as f64).ceil() as usize)
+                        .min(right_col.saturating_sub(2));
+                    if win_c1 < win_c0 + 16 {
+                        win_c0 = ((cols as f64 * 0.25).floor() as usize).max(left_col + 2);
+                        win_c1 = ((cols as f64 * 0.85).ceil() as usize).min(right_col.saturating_sub(2));
+                    }
                     if let Some(w) = window {
-                        let c0 = ((w.x0 * cols as f64).floor() as usize).max(2);
-                        let c1 = ((w.x1 * cols as f64).ceil() as usize).min(cols.saturating_sub(3));
-                        let r0 = ((w.y0 * rows as f64).floor() as usize).max(1);
-                        let r1 = ((w.y1 * rows as f64).ceil() as usize).min(wb.saturating_sub(1));
-                        if c1 > c0 + 1 && r1 > r0 + 1 {
-                            let mid_c = (c0 + c1) / 2;
-                            let mid_r = (r0 + r1) / 2;
-                            if w.show_sky {
+                        if win_c1 > win_c0 + 8 {
+                            let r0 = ((w.y0 * rows as f64).floor() as usize).max(ceil_row + 1);
+                            let r1 = ((w.y1 * rows as f64).ceil() as usize).min(wall_bot.saturating_sub(1));
+                            let shoji_w = ((((win_c1 - win_c0) as f64) * 0.2).floor() as usize).clamp(3, 9);
+                            let open_l = win_c0 + shoji_w;
+                            let open_r = win_c1.saturating_sub(shoji_w);
+                            let shoji_split_r = r0 + ((((r1.saturating_sub(r0)) as f64) * 0.65).floor() as usize).max(2);
+
+                            if w.show_sky && r1 > r0 + 1 {
                                 for row in (r0 + 1)..r1 {
                                     let ny = (row - r0) as f64 / (r1 - r0).max(1) as f64;
                                     let sky_rgb = sample_sky_row_color(&pal, ny);
-                                    for col in (c0 + 1)..c1 {
-                                        let nx = (col - c0) as f64 / (c1 - c0).max(1) as f64;
-                                        if theme == "night" && hash_cell(col * 3, row * 5) > 0.94 {
+                                    for col in (win_c0 + 1)..win_c1 {
+                                        let in_left_shoji = col < open_l && row < shoji_split_r;
+                                        let in_right_shoji = col > open_r && row < shoji_split_r;
+                                        if in_left_shoji || in_right_shoji {
+                                            let local_c = if in_left_shoji { col - win_c0 } else { win_c1 - col };
+                                            let local_r = row - r0;
+                                            let is_grid_r = local_r % 2 == 0;
+                                            let is_grid_c = local_c % 3 == 0;
+                                            if is_grid_r && is_grid_c {
+                                                grid.write(col as i64, row as i64, '+', frame_col, 94.5);
+                                            } else if is_grid_r {
+                                                grid.write(col as i64, row as i64, '-', frame_col, 94.8);
+                                            } else if is_grid_c {
+                                                grid.write(col as i64, row as i64, '|', frame_col, 94.8);
+                                            } else {
+                                                grid.write(col as i64, row as i64, ':', shoji_paper, 96.2);
+                                            }
+                                            continue;
+                                        }
+
+                                        let nx = (col as f64 - open_l as f64) / (open_r.saturating_sub(open_l).max(1) as f64);
+                                        let ridge_top = r1 as i64 - 1 - (1.1 + (nx * 5.2 + 0.8).sin() * 0.9).round() as i64;
+                                        let is_bamboo_col = col + 2 == open_r || col + 5 == open_r || col == open_l + 3;
+                                        if row as i64 >= r1 as i64 - 3 && is_bamboo_col && open_r > open_l + 9 {
+                                            let b_ch = if row as i64 == r1 as i64 - 3 && col + 5 == open_r { '/' } else { '|' };
+                                            grid.write(col as i64, row as i64, b_ch, pal.accent_near, 95.5);
+                                        } else if (row as i64) >= ridge_top {
+                                            let g_ch = if row as i64 == ridge_top { '^' } else { '.' };
+                                            grid.write(col as i64, row as i64, g_ch, pal.accent_far, 96.5);
+                                        } else if theme == "night" && hash_cell(col * 3, row * 5) > 0.92 {
                                             grid.write(col as i64, row as i64, '*', pal.celestial, 97.0);
-                                        } else if theme != "night"
-                                            && ((nx - 0.72) * 1.4).hypot(ny - 0.28) < 0.16
-                                        {
+                                        } else if theme != "night" && ((nx - 0.68) * 1.4).hypot(ny - 0.28) < 0.16 {
                                             grid.write(col as i64, row as i64, 'o', pal.celestial, 97.0);
+                                        } else if theme == "night" && ((nx - 0.72) * 1.4).hypot(ny - 0.25) < 0.13 {
+                                            grid.write(col as i64, row as i64, ')', pal.celestial, 97.0);
                                         } else {
-                                            let ch = sky_wash_glyph(0.26 + ny * 0.22, col, row);
+                                            let ch = sky_wash_glyph(0.24 + ny * 0.2, col, row);
                                             if ch != ' ' {
                                                 grid.write(col as i64, row as i64, ch, sky_rgb, 98.5);
                                             }
@@ -1196,26 +1359,160 @@ impl SceneBackground for DataSceneBackground {
                                     }
                                 }
                             }
-                            for col in c0..=c1 {
-                                let ch = if col == c0 || col == c1 { '+' } else { '-' };
-                                grid.write(col as i64, r0 as i64, ch, pal.mono_mid, 93.0);
-                                grid.write(col as i64, r1 as i64, ch, pal.mono_mid, 93.0);
-                                if w.mullions && r1 - r0 >= 5 {
-                                    grid.write(col as i64, mid_r as i64, ch, pal.mono_muted, 94.0);
+
+                            for col in win_c0..=win_c1 {
+                                let edge_ch = if col == win_c0 || col == win_c1 { '+' } else { '=' };
+                                grid.write(col as i64, r0 as i64, edge_ch, trim_col, 93.0);
+                                grid.write(col as i64, r1 as i64, edge_ch, trim_col, 93.0);
+                                if col <= open_l || col >= open_r {
+                                    let bar_ch = if col == win_c0 || col == open_l || col == open_r || col == win_c1 {
+                                        '+'
+                                    } else {
+                                        '-'
+                                    };
+                                    grid.write(col as i64, shoji_split_r as i64, bar_ch, trim_col, 93.5);
                                 }
                             }
                             for row in (r0 + 1)..r1 {
-                                grid.write(c0 as i64, row as i64, '|', pal.mono_mid, 93.0);
-                                grid.write(c1 as i64, row as i64, '|', pal.mono_mid, 93.0);
-                                if w.mullions && c1 - c0 >= 8 {
-                                    grid.write(
-                                        mid_c as i64,
-                                        row as i64,
-                                        if row == mid_r { '+' } else { '|' },
-                                        pal.mono_muted,
-                                        94.0,
-                                    );
+                                grid.write(win_c0 as i64, row as i64, '|', trim_col, 93.0);
+                                grid.write(win_c1 as i64, row as i64, '|', trim_col, 93.0);
+                                grid.write(open_l as i64, row as i64, '|', trim_col, 93.5);
+                                grid.write(open_r as i64, row as i64, '|', trim_col, 93.5);
+                            }
+                        }
+                    }
+
+                    // 4. Tokonoma alcove on the back-left when space permits
+                    let toko_l = left_col + 2;
+                    let toko_r = win_c0.saturating_sub(2);
+                    if toko_r >= toko_l + 11 && wall_bot >= ceil_row + 7 {
+                        let toko_w = toko_r - toko_l + 1;
+                        let toko_top = ceil_row + 1;
+                        let toko_bot = wall_bot - 1;
+                        for col in toko_l..=toko_r {
+                            grid.write(col as i64, toko_top as i64, if col == toko_r { '+' } else { '-' }, trim_col, 93.5);
+                            grid.write(col as i64, toko_bot as i64, if col == toko_r { '+' } else { '=' }, trim_col, 93.5);
+                        }
+                        for row in (toko_top + 1)..toko_bot {
+                            grid.write(toko_r as i64, row as i64, '|', trim_col, 93.5);
+                        }
+                        let s_mid = (toko_l + toko_r - 1) / 2;
+                        let s_half = ((((toko_w.saturating_sub(4)) as f64) * 0.35).floor() as usize).clamp(2, 4);
+                        let sc_l = s_mid.saturating_sub(s_half);
+                        let sc_r = s_mid + s_half;
+                        let sc_top = toko_top + 1;
+                        let sc_bot = (toko_bot.saturating_sub(2)).max(sc_top + 3);
+                        for col in sc_l..=sc_r {
+                            let edge = col == sc_l || col == sc_r;
+                            grid.write(col as i64, sc_top as i64, if edge { 'o' } else { '-' }, trim_col, 94.2);
+                            grid.write(col as i64, sc_bot as i64, if edge { 'o' } else { '=' }, trim_col, 94.2);
+                        }
+                        for row in (sc_top + 1)..sc_bot {
+                            grid.write(sc_l as i64, row as i64, '|', frame_col, 94.5);
+                            grid.write(sc_r as i64, row as i64, '|', frame_col, 94.5);
+                            if row == sc_top + 1 && s_mid >= sc_l + 2 {
+                                grid.write((s_mid - 1) as i64, row as i64, '/', pal.mono_ink, 94.8);
+                                grid.write(s_mid as i64, row as i64, '^', pal.mono_ink, 94.8);
+                                grid.write((s_mid + 1) as i64, row as i64, '\\', pal.mono_ink, 94.8);
+                            } else if row == sc_top + 2 && s_mid >= sc_l + 2 {
+                                grid.write(s_mid as i64, row as i64, '~', frame_col, 94.8);
+                            }
+                        }
+                        let vase_c = (sc_r + 2).min(toko_r.saturating_sub(3));
+                        if vase_c + 1 < toko_r {
+                            grid.write(vase_c as i64, (toko_bot - 1) as i64, '(', pal.mono_accent, 94.0);
+                            grid.write((vase_c + 1) as i64, (toko_bot - 1) as i64, ')', pal.mono_accent, 94.0);
+                            if toko_bot >= toko_top + 3 {
+                                grid.write(vase_c as i64, (toko_bot - 2) as i64, '*', pal.accent_near, 94.0);
+                                grid.write((vase_c + 1) as i64, (toko_bot - 2) as i64, '/', pal.accent_near, 94.0);
+                            }
+                        }
+                    }
+
+                    // 5. 1-point perspective tatami mats + sun/moon light patch from the shoji window
+                    let max_floor_row = (rows as f64 * 0.96).floor() as usize;
+                    let floor_h = max_floor_row.saturating_sub(wall_bot).max(3);
+                    let band_norms = [0.16_f64, 0.37, 0.64];
+                    let seam_rows: [usize; 3] = [
+                        wall_bot + ((band_norms[0].powf(1.32) * floor_h as f64).round() as usize).max(1),
+                        wall_bot + ((band_norms[1].powf(1.32) * floor_h as f64).round() as usize).max(1),
+                        wall_bot + ((band_norms[2].powf(1.32) * floor_h as f64).round() as usize).max(1),
+                    ];
+                    let back_half_w = ((right_col.saturating_sub(left_col) as f64) * 0.5).max(12.0);
+                    let light_tilt_x = clamp(-pal.light_dir[0] * 0.9, -0.6, 0.6);
+                    let vp_floor_span = (wall_bot.saturating_sub(vp_row)).max(1) as f64;
+
+                    for row in (wall_bot + 1)..max_floor_row {
+                        let dy_row = (row - wall_bot) as f64;
+                        let persp_expand = 1.0 + dy_row / (wall_bot.saturating_sub(vp_row).max(2) as f64);
+                        let wall_edge_l = (left_col as f64 + (left_col as f64 - vp_col) * (dy_row / vp_floor_span)).round() as i64;
+                        let wall_edge_r = (right_col as f64 + (right_col as f64 - vp_col) * (dy_row / vp_floor_span)).round() as i64;
+                        let is_horiz_seam = seam_rows.contains(&row);
+                        let band_idx = seam_rows.iter().filter(|&&sr| row > sr).count();
+
+                        let floor_frac = dy_row / floor_h as f64;
+                        let beam_min = win_c0 as f64 + light_tilt_x * floor_frac * cols as f64 * 0.16 - floor_frac * 3.0;
+                        let beam_max = win_c1 as f64 + light_tilt_x * floor_frac * cols as f64 * 0.16 + floor_frac * 5.0;
+                        let in_beam_depth = floor_frac > 0.04 && floor_frac < 0.72;
+
+                        for col in 0..cols {
+                            let ci = col as i64;
+                            if ci == wall_edge_l && wall_edge_l >= 0 {
+                                grid.write(ci, row as i64, '/', trim_col, 94.5);
+                                continue;
+                            }
+                            if ci == wall_edge_r && wall_edge_r < cols as i64 {
+                                grid.write(ci, row as i64, '\\', trim_col, 94.5);
+                                continue;
+                            }
+                            if ci < wall_edge_l || ci > wall_edge_r {
+                                if hash_cell(col + 17, row) > 0.93 {
+                                    grid.write(ci, row as i64, '.', frame_col, 98.5);
                                 }
+                                continue;
+                            }
+
+                            let half_mat_unit = (back_half_w * persp_expand) / 2.2;
+                            let u = (col as f64 - vp_col) / half_mat_unit.max(6.0);
+                            let stagger = if band_idx % 2 == 0 { 0.0 } else { 0.5 };
+                            let u_shift = u + stagger;
+                            let seam_dist = (u_shift - u_shift.round()).abs();
+                            let is_vert_seam = seam_dist * half_mat_unit < 0.52;
+
+                            if is_horiz_seam {
+                                grid.write(ci, row as i64, if is_vert_seam { '+' } else { '-' }, frame_col, 95.8);
+                                continue;
+                            }
+                            if is_vert_seam {
+                                let diag_ch = if (col as f64) < vp_col - 2.0 {
+                                    '/'
+                                } else if (col as f64) > vp_col + 2.0 {
+                                    '\\'
+                                } else {
+                                    '|'
+                                };
+                                grid.write(ci, row as i64, diag_ch, frame_col, 95.8);
+                                continue;
+                            }
+
+                            let beam_mid = (beam_min + beam_max) * 0.5;
+                            let beam_half = (beam_max - beam_min) * 0.44;
+                            let in_sun = in_beam_depth
+                                && theme != "light"
+                                && (col as f64) >= beam_min
+                                && (col as f64) <= beam_max
+                                && (col as f64 - beam_mid).abs() <= beam_half;
+
+                            let mat_tile = u_shift.floor() as i64 + band_idx as i64;
+                            let weave_hit = if mat_tile.rem_euclid(2) == 0 {
+                                col % 4 == 0 && (row + col) % 3 == 0
+                            } else {
+                                row % 2 == 0 && col % 5 == 0
+                            };
+                            if in_sun && hash_cell(col + 9, row + 3) > 0.68 {
+                                grid.write(ci, row as i64, if (col + row) % 3 == 0 { ':' } else { '.' }, sun_beam_col, 96.8);
+                            } else if weave_hit {
+                                grid.write(ci, row as i64, '\'', floor_rgb, 97.2);
                             }
                         }
                     }

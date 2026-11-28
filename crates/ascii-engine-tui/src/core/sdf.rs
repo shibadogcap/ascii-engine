@@ -193,6 +193,8 @@ pub fn trace_sdf_ray(vol: &dyn SdfVolume, wx: f64, wy: f64, shading: bool) -> Hi
 pub struct SdfRenderOpts {
     pub jump_offset: f64,
     pub altitude_y: f64,
+    pub screen_lift_px: f64,
+    pub ground_y_override: Option<f64>,
     pub shadow_enabled: bool,
     pub rx_min: f64,
     pub rx_span: f64,
@@ -205,6 +207,8 @@ impl Default for SdfRenderOpts {
         SdfRenderOpts {
             jump_offset: 0.0,
             altitude_y: 0.0,
+            screen_lift_px: 0.0,
+            ground_y_override: None,
             shadow_enabled: true,
             rx_min: 0.24,
             rx_span: 0.24,
@@ -236,13 +240,14 @@ pub fn render_sdf_actor(
     let css_h = viewport.css_h;
     let scale = space.actor_scale_px(css_w, css_h, z, size);
     let world_x = x * css_w;
-    let ground_y = space.z_to_screen_y(z, css_h);
-    let body_base_y = ground_y - (opts.jump_offset + opts.altitude_y) * scale * 0.4;
+    let ground_y = opts.ground_y_override.unwrap_or_else(|| space.z_to_screen_y(z, css_h));
+    let body_base_y = ground_y - (opts.jump_offset + opts.altitude_y) * scale * 0.4 - opts.screen_lift_px;
     let inv = 1.0 / scale.max(1.0);
 
     if opts.shadow_enabled {
-        let elev = opts.jump_offset + opts.altitude_y;
-        let air_shrink = (1.0 - elev * 0.55).max(0.45);
+        let elev = opts.jump_offset + opts.altitude_y + opts.screen_lift_px / (scale * 0.45).max(1.0);
+        let air_shrink = (1.0 - elev * 0.38).max(0.22);
+        let shadow_fade = (1.0 - elev * 0.28).max(0.25);
         let ch = heading.cos().abs();
         let rx = scale * (opts.rx_min + opts.rx_span * ch) * air_shrink;
         let ry = scale * (opts.ry_min + opts.ry_span * (1.0 - ch)) * air_shrink;
@@ -258,7 +263,7 @@ pub fn render_sdf_actor(
                 let nx = (px - world_x) / rx.max(1.0);
                 let d2 = nx * nx + ny * ny;
                 if d2 < 1.0 {
-                    let dens = (1.0 - d2) * if lighting.is_dark { 0.24 } else { 0.26 } * air_shrink;
+                    let dens = (1.0 - d2) * if lighting.is_dark { 0.24 } else { 0.26 } * shadow_fade;
                     let sym = if dens > 0.15 {
                         ':'
                     } else if dens > 0.07 {

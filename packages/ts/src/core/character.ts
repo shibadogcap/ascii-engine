@@ -27,6 +27,7 @@ export interface CharacterCastItem {
 export interface ActorBounds {
   screenX: number;
   groundY: number;
+  centerY?: number;
   scalePx: number;
   hitRadiusPx: number;
   overlapRadiusPx: number;

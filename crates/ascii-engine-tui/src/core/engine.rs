@@ -114,7 +114,7 @@ impl SceneEngine {
             let b = actor.bounds(&viewport, self.background.space());
             let scale_rows = b.scale_px / viewport.cell_h;
             let gx = actor.x() * cols as f64;
-            let gy = b.ground_y / viewport.cell_h - scale_rows * 0.45;
+            let gy = b.center_y / viewport.cell_h;
             let dx = col as f64 - gx;
             let dy = row as f64 - gy;
             if dx * dx + dy * dy < (scale_rows * 0.9) * (scale_rows * 0.9) && actor.z() >= best_z {
@@ -364,10 +364,13 @@ impl SceneEngine {
                 }
                 let ba = self.actors[i].bounds(viewport, space);
                 let bb = self.actors[j].bounds(viewport, space);
+                if (ba.center_y - bb.center_y).abs() > (ba.scale_px + bb.scale_px) * 0.52 {
+                    continue;
+                }
                 let za = space.z_slope(self.actors[i].z());
                 let zb = space.z_slope(self.actors[j].z());
                 let dx = (self.actors[j].x() - self.actors[i].x()) * yard_w;
-                let dz = ((self.actors[j].z() - self.actors[i].z()) * yard_h * (za + zb) * 0.5) / 0.68;
+                let dz = ((self.actors[j].z() - self.actors[i].z()) * yard_h * (za + zb) * 0.5) / 0.8;
                 let dist = (dx * dx + dz * dz).sqrt();
                 let min_dist = ba.overlap_radius_px + bb.overlap_radius_px;
                 if dist < min_dist && dist > 1e-3 {
@@ -375,8 +378,8 @@ impl SceneEngine {
                     let nz = dz / dist;
                     let push = (min_dist - dist) * 0.5 * 0.35;
                     let shift_x = (nx * push) / yard_w;
-                    let shift_za = (nz * push * 0.68) / (yard_h * za);
-                    let shift_zb = (nz * push * 0.68) / (yard_h * zb);
+                    let shift_za = (nz * push * 0.8) / (yard_h * za);
+                    let shift_zb = (nz * push * 0.8) / (yard_h * zb);
                     self.actors[i].apply_overlap_nudge(-shift_x, -shift_za, viewport, space);
                     self.actors[j].apply_overlap_nudge(shift_x, shift_zb, viewport, space);
                 }

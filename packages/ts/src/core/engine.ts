@@ -236,6 +236,7 @@ export class HeadlessScene {
 
     const isNight = this.background.getDayPhase() === "night";
     const defaultBeh = options.behavior ?? (isNight ? "nap" : "trot");
+    const castSize = options.size ?? 1.0;
     const sourceCast =
       options.cast && options.cast.length > 0
         ? options.cast
@@ -243,7 +244,7 @@ export class HeadlessScene {
             {
               species: this.defaultSpecies,
               variant: this.defaultVariant,
-              size: 1.0,
+              size: castSize,
               x: 0.5,
               lane: 0.6,
               facing: 1 as const,
@@ -413,6 +414,10 @@ export class HeadlessScene {
 
   toAnsiText(): string {
     return this.grid.toAnsiText(this.background.getLighting().background);
+  }
+
+  toSvg(opts?: { fontSize?: number; title?: string }): string {
+    return this.grid.toSvg(this.background.getLighting().background, opts);
   }
 
   destroy(): void {
@@ -764,6 +769,31 @@ export class SceneEngine implements SceneController {
     }
   }
 
+  setHeadingAll(headingRad: number): void {
+    for (const actor of this.actors) {
+      (actor as unknown as { heading?: number }).heading = headingRad;
+      actor.snapStill?.();
+    }
+    if (this.still || this.paused) this.renderFrame(0);
+  }
+
+  setActorScaleAll(size: number): void {
+    const clamped = Math.max(0.35, Math.min(3.0, Number.isFinite(size) ? size : 1.0));
+    for (const actor of this.actors) {
+      (actor as unknown as { size?: number }).size = clamped;
+    }
+    if (this.still || this.isEffectivelyPaused()) this.renderFrame(0);
+  }
+
+  stepOnce(dt = 1 / 30): void {
+    if (this.destroyed) return;
+    this.renderFrame(Math.max(0.001, Math.min(0.1, dt)));
+  }
+
+  toSvg(opts?: { fontSize?: number; title?: string }): string {
+    return this.grid.toSvg(this.background.getLighting().background, opts);
+  }
+
   tossBall(normX?: number, normY?: number): void {
     if (this.cssW <= 0 || this.cssH <= 0) return;
 
@@ -814,7 +844,7 @@ export class SceneEngine implements SceneController {
     let nearestBounds = nearest.getBounds(viewport, space);
     for (const a of this.actors) {
       const b = a.getBounds(viewport, space);
-      const ay = b.groundY - b.scalePx * 0.42;
+      const ay = b.centerY ?? (b.groundY - b.scalePx * 0.42);
       const d = Math.hypot(b.screenX - px, ay - py);
       if (d < bestDist) {
         bestDist = d;
@@ -1142,11 +1172,15 @@ export class SceneEngine implements SceneController {
 
         const ba = a.getBounds(viewport, space);
         const bb = b.getBounds(viewport, space);
+        const cyA = ba.centerY ?? (ba.groundY - ba.scalePx * 0.44);
+        const cyB = bb.centerY ?? (bb.groundY - bb.scalePx * 0.44);
+        if (Math.abs(cyA - cyB) > (ba.scalePx + bb.scalePx) * 0.52) continue;
+
         const avgZ = (a.z + b.z) * 0.5;
         const zSlope = space.getZSlope(avgZ);
 
         const dx = (b.x - a.x) * yardW;
-        const dz = ((b.z - a.z) * yardH * zSlope) / 0.68;
+        const dz = ((b.z - a.z) * yardH * zSlope) / 0.8;
         const dist = Math.hypot(dx, dz);
         const minCenterDist = ba.overlapRadiusPx + bb.overlapRadiusPx;
 
@@ -1156,7 +1190,7 @@ export class SceneEngine implements SceneController {
           const overlap = (minCenterDist - dist) * 0.5 * pushRate;
 
           const shiftX = (nx * overlap) / yardW;
-          const shiftZ = (nz * overlap * 0.68) / (yardH * zSlope);
+          const shiftZ = (nz * overlap * 0.8) / (yardH * zSlope);
 
           a.applyOverlapNudge?.(-shiftX, -shiftZ, viewport, space);
           b.applyOverlapNudge?.(shiftX, shiftZ, viewport, space);
@@ -1386,7 +1420,7 @@ export class SceneEngine implements SceneController {
     const frontFirst = [...this.actors].sort((a, b) => b.z - a.z);
     for (const a of frontFirst) {
       const bounds = a.getBounds(viewport, space);
-      const ay = bounds.groundY - bounds.scalePx * 0.44;
+      const ay = bounds.centerY ?? (bounds.groundY - bounds.scalePx * 0.44);
       if (Math.hypot(x - bounds.screenX, y - ay) < bounds.hitRadiusPx) {
         a.onEvent?.({
           type: "pet",

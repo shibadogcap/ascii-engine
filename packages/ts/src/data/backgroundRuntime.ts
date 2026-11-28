@@ -1116,85 +1116,345 @@ export class DataSceneBackground implements SceneBackground {
         }
 
         case "room_frame": {
-          const wallBot = Math.max(4, Math.min(rows - 4, Math.round(rows * (layer.wallBottomY ?? horizonY))));
+          const wallBot = Math.max(5, Math.min(rows - 5, Math.round(rows * (layer.wallBottomY ?? horizonY))));
           const frameCol = pal.monoMuted;
           const trimCol = pal.monoMid;
-          // Wall baseboard line
-          for (let col = 0; col < cols; col++) {
-            writeCell(col, wallBot, "=", trimCol.r, trimCol.g, trimCol.b, 95);
-          }
-          // Floor pattern below wallBot
           const floorRgb = pal.ground;
           const pat = layer.floorPattern ?? "tatami";
-          for (let row = wallBot + 1; row < Math.floor(rows * 0.94); row++) {
+
+          if (pat !== "tatami") {
             for (let col = 0; col < cols; col++) {
-              if (pat === "tatami") {
-                const isJoint = row === wallBot + Math.floor((rows - wallBot) * 0.45);
-                if (isJoint) {
-                  writeCell(col, row, "-", frameCol.r, frameCol.g, frameCol.b, 96);
-                } else if (col === Math.floor(cols * 0.25) || col === Math.floor(cols * 0.75)) {
-                  writeCell(col, row, "|", frameCol.r, frameCol.g, frameCol.b, 96);
-                } else if ((row + col) % 7 === 0 && hashCell(col, row) > 0.7) {
-                  writeCell(col, row, ".", floorRgb.r, floorRgb.g, floorRgb.b, 97);
-                }
-              } else if (pat === "wood") {
-                if ((row - wallBot) % 3 === 0) {
-                  writeCell(col, row, "-", floorRgb.r, floorRgb.g, floorRgb.b, 96);
-                } else if ((col + row * 9) % 18 === 0) {
-                  writeCell(col, row, "|", floorRgb.r, floorRgb.g, floorRgb.b, 96);
-                }
-              } else if (pat === "tile") {
-                if ((row - wallBot) % 3 === 0) {
-                  writeCell(col, row, col % 6 === 0 ? "+" : "-", floorRgb.r, floorRgb.g, floorRgb.b, 96);
-                } else if (col % 6 === 0) {
-                  writeCell(col, row, "|", floorRgb.r, floorRgb.g, floorRgb.b, 96);
+              writeCell(col, wallBot, "=", trimCol.r, trimCol.g, trimCol.b, 95);
+            }
+            for (let row = wallBot + 1; row < Math.floor(rows * 0.94); row++) {
+              for (let col = 0; col < cols; col++) {
+                if (pat === "wood") {
+                  if ((row - wallBot) % 3 === 0) {
+                    writeCell(col, row, "-", floorRgb.r, floorRgb.g, floorRgb.b, 96);
+                  } else if ((col + row * 9) % 18 === 0) {
+                    writeCell(col, row, "|", floorRgb.r, floorRgb.g, floorRgb.b, 96);
+                  }
+                } else if (pat === "tile") {
+                  if ((row - wallBot) % 3 === 0) {
+                    writeCell(col, row, col % 6 === 0 ? "+" : "-", floorRgb.r, floorRgb.g, floorRgb.b, 96);
+                  } else if (col % 6 === 0) {
+                    writeCell(col, row, "|", floorRgb.r, floorRgb.g, floorRgb.b, 96);
+                  }
                 }
               }
             }
+            if (layer.window) {
+              const w = layer.window;
+              const c0 = Math.max(2, Math.floor(w.x0 * cols));
+              const c1 = Math.min(cols - 3, Math.ceil(w.x1 * cols));
+              const r0 = Math.max(1, Math.floor(w.y0 * rows));
+              const r1 = Math.min(wallBot - 1, Math.ceil(w.y1 * rows));
+              const midC = Math.floor((c0 + c1) / 2);
+              const midR = Math.floor((r0 + r1) / 2);
+              if (w.showSky !== false) {
+                for (let row = r0 + 1; row < r1; row++) {
+                  const ny = (row - r0) / Math.max(1, r1 - r0);
+                  const skyRgb = sampleSkyRowColor(pal, ny);
+                  for (let col = c0 + 1; col < c1; col++) {
+                    const nx = (col - c0) / Math.max(1, c1 - c0);
+                    if (theme === "night" && hashCell(col * 3, row * 5) > 0.94) {
+                      writeCell(col, row, "*", pal.celestial.r, pal.celestial.g, pal.celestial.b, 97);
+                    } else if (
+                      theme !== "night" &&
+                      Math.hypot((nx - 0.72) * 1.4, ny - 0.28) < 0.16
+                    ) {
+                      writeCell(col, row, "o", pal.celestial.r, pal.celestial.g, pal.celestial.b, 97);
+                    } else {
+                      const ch = sampleSkyWashGlyph(0.26 + ny * 0.22, col, row);
+                      if (ch !== " ") writeCell(col, row, ch, skyRgb.r, skyRgb.g, skyRgb.b, 98.5);
+                    }
+                  }
+                }
+              }
+              for (let col = c0; col <= c1; col++) {
+                writeCell(col, r0, col === c0 || col === c1 ? "+" : "-", trimCol.r, trimCol.g, trimCol.b, 93);
+                writeCell(col, r1, col === c0 || col === c1 ? "+" : "-", trimCol.r, trimCol.g, trimCol.b, 93);
+                if (w.mullions !== false && r1 - r0 >= 5) {
+                  writeCell(col, midR, col === c0 || col === c1 ? "+" : "-", frameCol.r, frameCol.g, frameCol.b, 94);
+                }
+              }
+              for (let row = r0 + 1; row < r1; row++) {
+                writeCell(c0, row, "|", trimCol.r, trimCol.g, trimCol.b, 93);
+                writeCell(c1, row, "|", trimCol.r, trimCol.g, trimCol.b, 93);
+                if (w.mullions !== false && c1 - c0 >= 8) {
+                  writeCell(midC, row, row === midR ? "+" : "|", frameCol.r, frameCol.g, frameCol.b, 94);
+                }
+              }
+            }
+            break;
           }
-          // Window with live sky outside
-          if (layer.window) {
-            const w = layer.window;
-            const c0 = Math.max(2, Math.floor(w.x0 * cols));
-            const c1 = Math.min(cols - 3, Math.ceil(w.x1 * cols));
-            const r0 = Math.max(1, Math.floor(w.y0 * rows));
-            const r1 = Math.min(wallBot - 1, Math.ceil(w.y1 * rows));
-            const midC = Math.floor((c0 + c1) / 2);
-            const midR = Math.floor((r0 + r1) / 2);
 
+          // Rich 1-point perspective Japanese washitsu (tatami room)
+          const ceilRow = Math.max(1, Math.min(wallBot - 5, Math.round(rows * 0.09)));
+          const leftCol = Math.max(4, Math.round(cols * 0.09));
+          const rightCol = Math.min(cols - 5, Math.round(cols * 0.91));
+          const vpCol = cols * 0.5;
+          const vpRow = Math.max(ceilRow + 1, Math.round((ceilRow + wallBot) * 0.52));
+          const sunBeamCol = lerpRgb(floorRgb, pal.mote, theme === "night" ? 0.34 : 0.48);
+          const shojiPaper = lerpRgb(pal.monoMid, pal.mote, theme === "sunset" || theme === "night" ? 0.42 : 0.16);
+
+          // 1. Ceiling (saobuchi ribs & top lintel)
+          for (let r = 0; r < ceilRow; r++) {
+            const tCeil = (ceilRow - r) / Math.max(1, vpRow - ceilRow);
+            const cEdgeL = Math.round(leftCol + (leftCol - vpCol) * tCeil);
+            const cEdgeR = Math.round(rightCol + (rightCol - vpCol) * tCeil);
+            writeCell(cEdgeL, r, "\\", trimCol.r, trimCol.g, trimCol.b, 94);
+            writeCell(cEdgeR, r, "/", trimCol.r, trimCol.g, trimCol.b, 94);
+            for (const ribFrac of [0.28, 0.5, 0.72]) {
+              const bx = leftCol + (rightCol - leftCol) * ribFrac;
+              const rx = Math.round(bx + (bx - vpCol) * tCeil);
+              const sym = ribFrac < 0.45 ? "\\" : ribFrac > 0.55 ? "/" : "|";
+              writeCell(rx, r, sym, frameCol.r, frameCol.g, frameCol.b, 96);
+            }
+          }
+          for (let col = Math.max(0, leftCol); col <= Math.min(cols - 1, rightCol); col++) {
+            const ch = col === leftCol || col === rightCol ? "+" : "=";
+            writeCell(col, ceilRow, ch, trimCol.r, trimCol.g, trimCol.b, 94);
+          }
+
+          // 2. Corner posts & textured earthen plaster wall (jurakukabe)
+          for (let row = ceilRow + 1; row < wallBot; row++) {
+            writeCell(leftCol, row, "|", trimCol.r, trimCol.g, trimCol.b, 93.5);
+            writeCell(rightCol, row, "|", trimCol.r, trimCol.g, trimCol.b, 93.5);
+            for (let col = leftCol + 1; col < rightCol; col++) {
+              if ((col + row * 3) % 5 === 0 && hashCell(col, row) > 0.78) {
+                writeCell(col, row, (col + row) % 2 === 0 ? "." : ",", frameCol.r, frameCol.g, frameCol.b, 98.8);
+              }
+            }
+          }
+
+          // Side wall wainscoting lines from corners toward viewer
+          for (let row = ceilRow + 1; row < wallBot; row++) {
+            const wainRow = ceilRow + Math.round((wallBot - ceilRow) * 0.4);
+            if (row === wainRow) {
+              for (let col = 0; col < leftCol; col++) {
+                writeCell(col, row, "-", frameCol.r, frameCol.g, frameCol.b, 95.5);
+              }
+              for (let col = rightCol + 1; col < cols; col++) {
+                writeCell(col, row, "-", frameCol.r, frameCol.g, frameCol.b, 95.5);
+              }
+            }
+          }
+
+          // Floor edge perspective boundaries & baseboard (shikii)
+          for (let col = leftCol; col <= rightCol; col++) {
+            const ch = col === leftCol || col === rightCol ? "+" : "=";
+            writeCell(col, wallBot, ch, trimCol.r, trimCol.g, trimCol.b, 94);
+          }
+
+          // 3. Shoji yukimi window with outer sliding paper screens & live central garden view
+          let winC0 = Math.max(leftCol + 3, Math.floor((layer.window?.x0 ?? 0.34) * cols));
+          let winC1 = Math.min(rightCol - 2, Math.ceil((layer.window?.x1 ?? 0.86) * cols));
+          if (winC1 - winC0 < 16) {
+            winC0 = Math.max(leftCol + 2, Math.floor(cols * 0.25));
+            winC1 = Math.min(rightCol - 2, Math.ceil(cols * 0.85));
+          }
+          if (layer.window && winC1 > winC0 + 8) {
+            const w = layer.window;
+            const r0 = Math.max(ceilRow + 1, Math.floor(w.y0 * rows));
+            const r1 = Math.min(wallBot - 1, Math.ceil(w.y1 * rows));
+            const shojiW = Math.max(3, Math.min(9, Math.floor((winC1 - winC0) * 0.2)));
+            const openL = winC0 + shojiW;
+            const openR = winC1 - shojiW;
+            const shojiSplitR = r0 + Math.max(2, Math.floor((r1 - r0) * 0.65));
+
+            // Exterior sky + distant ridge + garden bamboo inside central opening (or glass bottom)
             if (w.showSky !== false) {
               for (let row = r0 + 1; row < r1; row++) {
                 const ny = (row - r0) / Math.max(1, r1 - r0);
                 const skyRgb = sampleSkyRowColor(pal, ny);
-                for (let col = c0 + 1; col < c1; col++) {
-                  const nx = (col - c0) / Math.max(1, c1 - c0);
-                  if (theme === "night" && hashCell(col * 3, row * 5) > 0.94) {
+                for (let col = winC0 + 1; col < winC1; col++) {
+                  const inLeftShoji = col < openL && row < shojiSplitR;
+                  const inRightShoji = col > openR && row < shojiSplitR;
+                  if (inLeftShoji || inRightShoji) {
+                    const localC = inLeftShoji ? col - winC0 : winC1 - col;
+                    const localR = row - r0;
+                    const isGridR = localR % 2 === 0;
+                    const isGridC = localC % 3 === 0;
+                    if (isGridR && isGridC) {
+                      writeCell(col, row, "+", frameCol.r, frameCol.g, frameCol.b, 94.5);
+                    } else if (isGridR) {
+                      writeCell(col, row, "-", frameCol.r, frameCol.g, frameCol.b, 94.8);
+                    } else if (isGridC) {
+                      writeCell(col, row, "|", frameCol.r, frameCol.g, frameCol.b, 94.8);
+                    } else {
+                      writeCell(col, row, ":", shojiPaper.r, shojiPaper.g, shojiPaper.b, 96.2);
+                    }
+                    continue;
+                  }
+
+                  const nx = (col - openL) / Math.max(1, openR - openL);
+                  const ridgeTop = r1 - 1 - Math.round(1.1 + Math.sin(nx * 5.2 + 0.8) * 0.9);
+                  const isBambooCol =
+                    col === openR - 2 || col === openR - 5 || col === openL + 3;
+                  if (row >= r1 - 3 && isBambooCol && openR - openL >= 10) {
+                    const bCh = row === r1 - 3 && col === openR - 5 ? "/" : "|";
+                    writeCell(col, row, bCh, pal.accentNear.r, pal.accentNear.g, pal.accentNear.b, 95.5);
+                  } else if (row >= ridgeTop) {
+                    const gCh = row === ridgeTop ? "^" : ".";
+                    writeCell(col, row, gCh, pal.accentFar.r, pal.accentFar.g, pal.accentFar.b, 96.5);
+                  } else if (theme === "night" && hashCell(col * 3, row * 5) > 0.92) {
                     writeCell(col, row, "*", pal.celestial.r, pal.celestial.g, pal.celestial.b, 97);
                   } else if (
                     theme !== "night" &&
-                    Math.hypot((nx - 0.72) * 1.4, ny - 0.28) < 0.16
+                    Math.hypot((nx - 0.68) * 1.4, ny - 0.28) < 0.16
                   ) {
                     writeCell(col, row, "o", pal.celestial.r, pal.celestial.g, pal.celestial.b, 97);
+                  } else if (theme === "night" && Math.hypot((nx - 0.72) * 1.4, ny - 0.25) < 0.13) {
+                    writeCell(col, row, ")", pal.celestial.r, pal.celestial.g, pal.celestial.b, 97);
                   } else {
-                    const ch = sampleSkyWashGlyph(0.26 + ny * 0.22, col, row);
+                    const ch = sampleSkyWashGlyph(0.24 + ny * 0.2, col, row);
                     if (ch !== " ") writeCell(col, row, ch, skyRgb.r, skyRgb.g, skyRgb.b, 98.5);
                   }
                 }
               }
             }
 
-            for (let col = c0; col <= c1; col++) {
-              writeCell(col, r0, col === c0 || col === c1 ? "+" : "-", trimCol.r, trimCol.g, trimCol.b, 93);
-              writeCell(col, r1, col === c0 || col === c1 ? "+" : "-", trimCol.r, trimCol.g, trimCol.b, 93);
-              if (w.mullions !== false && r1 - r0 >= 5) {
-                writeCell(col, midR, col === c0 || col === c1 ? "+" : "-", frameCol.r, frameCol.g, frameCol.b, 94);
+            // Outer frame & inner shoji stiles
+            for (let col = winC0; col <= winC1; col++) {
+              const edgeCh = col === winC0 || col === winC1 ? "+" : "=";
+              writeCell(col, r0, edgeCh, trimCol.r, trimCol.g, trimCol.b, 93);
+              writeCell(col, r1, edgeCh, trimCol.r, trimCol.g, trimCol.b, 93);
+              if (col <= openL || col >= openR) {
+                const barCh = col === winC0 || col === openL || col === openR || col === winC1 ? "+" : "-";
+                writeCell(col, shojiSplitR, barCh, trimCol.r, trimCol.g, trimCol.b, 93.5);
               }
             }
             for (let row = r0 + 1; row < r1; row++) {
-              writeCell(c0, row, "|", trimCol.r, trimCol.g, trimCol.b, 93);
-              writeCell(c1, row, "|", trimCol.r, trimCol.g, trimCol.b, 93);
-              if (w.mullions !== false && c1 - c0 >= 8) {
-                writeCell(midC, row, row === midR ? "+" : "|", frameCol.r, frameCol.g, frameCol.b, 94);
+              writeCell(winC0, row, "|", trimCol.r, trimCol.g, trimCol.b, 93);
+              writeCell(winC1, row, "|", trimCol.r, trimCol.g, trimCol.b, 93);
+              writeCell(openL, row, "|", trimCol.r, trimCol.g, trimCol.b, 93.5);
+              writeCell(openR, row, "|", trimCol.r, trimCol.g, trimCol.b, 93.5);
+            }
+          }
+
+          // 4. Tokonoma alcove on the back-left when space permits
+          const tokoL = leftCol + 2;
+          const tokoR = winC0 - 2;
+          const tokoW = tokoR - tokoL + 1;
+          if (tokoW >= 12 && wallBot - ceilRow >= 7) {
+            const tokoTop = ceilRow + 1;
+            const tokoBot = wallBot - 1;
+            for (let col = tokoL; col <= tokoR; col++) {
+              writeCell(col, tokoTop, col === tokoR ? "+" : "-", trimCol.r, trimCol.g, trimCol.b, 93.5);
+              writeCell(col, wallBot - 1, col === tokoR ? "+" : "=", trimCol.r, trimCol.g, trimCol.b, 93.5);
+            }
+            for (let row = tokoTop + 1; row < wallBot - 1; row++) {
+              writeCell(tokoR, row, "|", trimCol.r, trimCol.g, trimCol.b, 93.5);
+            }
+            // Hanging scroll (kakejiku)
+            const sMid = Math.floor((tokoL + tokoR - 1) * 0.5);
+            const sHalf = Math.min(4, Math.max(2, Math.floor((tokoW - 4) * 0.35)));
+            const scL = sMid - sHalf;
+            const scR = sMid + sHalf;
+            const scTop = tokoTop + 1;
+            const scBot = Math.max(scTop + 3, tokoBot - 2);
+            for (let col = scL; col <= scR; col++) {
+              writeCell(col, scTop, col === scL || col === scR ? "o" : "-", trimCol.r, trimCol.g, trimCol.b, 94.2);
+              writeCell(col, scBot, col === scL || col === scR ? "o" : "=", trimCol.r, trimCol.g, trimCol.b, 94.2);
+            }
+            for (let row = scTop + 1; row < scBot; row++) {
+              writeCell(scL, row, "|", frameCol.r, frameCol.g, frameCol.b, 94.5);
+              writeCell(scR, row, "|", frameCol.r, frameCol.g, frameCol.b, 94.5);
+              if (row === scTop + 1 && sMid - scL >= 2) {
+                writeCell(sMid - 1, row, "/", pal.monoInk.r, pal.monoInk.g, pal.monoInk.b, 94.8);
+                writeCell(sMid, row, "^", pal.monoInk.r, pal.monoInk.g, pal.monoInk.b, 94.8);
+                writeCell(sMid + 1, row, "\\", pal.monoInk.r, pal.monoInk.g, pal.monoInk.b, 94.8);
+              } else if (row === scTop + 2 && sMid - scL >= 2) {
+                writeCell(sMid, row, "~", frameCol.r, frameCol.g, frameCol.b, 94.8);
+              }
+            }
+            // Small flower vase on the tokonoma plinth corner
+            const vaseC = Math.min(tokoR - 3, scR + 2);
+            if (vaseC + 1 < tokoR) {
+              writeCell(vaseC, tokoBot - 1, "(", pal.monoAccent.r, pal.monoAccent.g, pal.monoAccent.b, 94.0);
+              writeCell(vaseC + 1, tokoBot - 1, ")", pal.monoAccent.r, pal.monoAccent.g, pal.monoAccent.b, 94.0);
+              if (tokoBot - 2 > tokoTop) {
+                writeCell(vaseC, tokoBot - 2, "*", pal.accentNear.r, pal.accentNear.g, pal.accentNear.b, 94.0);
+                writeCell(vaseC + 1, tokoBot - 2, "/", pal.accentNear.r, pal.accentNear.g, pal.accentNear.b, 94.0);
+              }
+            }
+          }
+
+          // 5. 1-point perspective tatami mats + sun/moon light patch from the shoji window
+          const maxFloorRow = Math.floor(rows * 0.96);
+          const floorH = Math.max(3, maxFloorRow - wallBot);
+          const bandNorms = [0.16, 0.37, 0.64];
+          const seamRows = new Set<number>(
+            bandNorms.map((f) => wallBot + Math.max(1, Math.round(Math.pow(f, 1.32) * floorH))),
+          );
+          const backHalfW = Math.max(12, (rightCol - leftCol) * 0.5);
+          const lightTiltX = clamp(-pal.lightDir[0] * 0.9, -0.6, 0.6);
+
+          for (let row = wallBot + 1; row < maxFloorRow; row++) {
+            const dyRow = row - wallBot;
+            const perspExpand = 1 + dyRow / Math.max(2, wallBot - vpRow);
+            const wallEdgeL = Math.round(leftCol + (leftCol - vpCol) * (dyRow / Math.max(1, wallBot - vpRow)));
+            const wallEdgeR = Math.round(rightCol + (rightCol - vpCol) * (dyRow / Math.max(1, wallBot - vpRow)));
+            const isHorizSeam = seamRows.has(row);
+            const bandIdx = bandNorms.filter((f) => row > wallBot + Math.round(Math.pow(f, 1.32) * floorH)).length;
+
+            // Sunbeam horizontal bounds shifted subtly by perspective depth and lightDir
+            const floorFrac = dyRow / floorH;
+            const beamMin = winC0 + lightTiltX * floorFrac * cols * 0.16 - floorFrac * 3;
+            const beamMax = winC1 + lightTiltX * floorFrac * cols * 0.16 + floorFrac * 5;
+            const inBeamDepth = floorFrac > 0.04 && floorFrac < 0.72;
+
+            for (let col = 0; col < cols; col++) {
+              if (col === wallEdgeL && wallEdgeL >= 0) {
+                writeCell(col, row, "/", trimCol.r, trimCol.g, trimCol.b, 94.5);
+                continue;
+              }
+              if (col === wallEdgeR && wallEdgeR < cols) {
+                writeCell(col, row, "\\", trimCol.r, trimCol.g, trimCol.b, 94.5);
+                continue;
+              }
+              if (col < wallEdgeL || col > wallEdgeR) {
+                // Perspective side wall lower plaster
+                if (hashCell(col + 17, row) > 0.93) {
+                  writeCell(col, row, ".", frameCol.r, frameCol.g, frameCol.b, 98.5);
+                }
+                continue;
+              }
+
+              const halfMatUnit = (backHalfW * perspExpand) / 2.2;
+              const u = (col - vpCol) / Math.max(6, halfMatUnit);
+              const stagger = bandIdx % 2 === 0 ? 0 : 0.5;
+              const uShift = u + stagger;
+              const seamDist = Math.abs(uShift - Math.round(uShift));
+              const isVertSeam = seamDist * halfMatUnit < 0.52;
+
+              if (isHorizSeam) {
+                writeCell(col, row, isVertSeam ? "+" : "-", frameCol.r, frameCol.g, frameCol.b, 95.8);
+                continue;
+              }
+              if (isVertSeam) {
+                const diagCh = col < vpCol - 2 ? "/" : col > vpCol + 2 ? "\\" : "|";
+                writeCell(col, row, diagCh, frameCol.r, frameCol.g, frameCol.b, 95.8);
+                continue;
+              }
+
+              const inSun =
+                inBeamDepth &&
+                theme !== "light" &&
+                col >= beamMin &&
+                col <= beamMax &&
+                !(Math.abs(col - (beamMin + beamMax) * 0.5) > (beamMax - beamMin) * 0.44);
+
+              const matTile = Math.floor(uShift) + bandIdx;
+              const weaveHit =
+                matTile % 2 === 0
+                  ? col % 4 === 0 && (row + col) % 3 === 0
+                  : row % 2 === 0 && col % 5 === 0;
+              if (inSun && hashCell(col + 9, row + 3) > 0.68) {
+                writeCell(col, row, (col + row) % 3 === 0 ? ":" : ".", sunBeamCol.r, sunBeamCol.g, sunBeamCol.b, 96.8);
+              } else if (weaveHit) {
+                writeCell(col, row, "'", floorRgb.r, floorRgb.g, floorRgb.b, 97.2);
               }
             }
           }

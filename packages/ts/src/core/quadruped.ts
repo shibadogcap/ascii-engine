@@ -45,6 +45,14 @@ export interface QuadrupedGaitParams {
   maxLift: number;
   liftMaxSpeed: number;
   tetherRadius: number;
+  mode?: "walk" | "gallop" | "bound";
+  gallopThreshold?: number;
+  boundCycleSec?: number;
+  boundHeight?: number;
+  boundPitchAmp?: number;
+  boundCrouch?: number;
+  boundLeadLag?: number;
+  boundFlightDuty?: number;
 }
 
 export const DEFAULT_QUADRUPED_GAIT: QuadrupedGaitParams = {
@@ -62,6 +70,7 @@ export const DEFAULT_QUADRUPED_GAIT: QuadrupedGaitParams = {
   maxLift: 0.135,
   liftMaxSpeed: 1.95,
   tetherRadius: 0.32,
+  mode: "walk",
 };
 
 export interface QuadrupedHindLegParams {
@@ -453,7 +462,7 @@ export function stepBicycleArc(
   const travelBL = body.speed * dt;
   const distPx = travelBL * scalePx;
   body.x += (Math.cos(body.heading) * distPx) / yardW;
-  body.z += (Math.sin(body.heading) * distPx * 0.68) / (yardH * zSlope);
+  body.z += (Math.sin(body.heading) * distPx * 0.8) / (yardH * zSlope);
 
   if (steer.stopAtDepthZ !== null && steer.stopAtDepthZ !== undefined) {
     body.z = steer.stopAtDepthZ;
@@ -477,7 +486,7 @@ export function stepBicycleArc(
     Math.abs(actualDx) < 0.5
       ? (actualDx * yardW) / Math.max(1, scalePx)
       : Math.cos(body.heading) * travelBL;
-  const actualDzBL = (actualDz * yardH * zSlope) / Math.max(1, scalePx * 0.68);
+  const actualDzBL = (actualDz * yardH * zSlope) / Math.max(1, scalePx * 0.8);
   body.worldX += actualDxBL;
   body.worldZ += actualDzBL;
 

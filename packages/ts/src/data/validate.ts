@@ -125,6 +125,70 @@ export function validateAnimalSpec(raw: unknown): ValidationResult<AnimalSpecV1>
     checkVec(raw.rig.spine.hip, 2, "animal.rig.spine.hip", errors, -2, 2);
     checkVec(raw.rig.spine.chest, 2, "animal.rig.spine.chest", errors, -2, 2);
     checkVec(raw.rig.spine.head, 2, "animal.rig.spine.head", errors, -2, 3);
+    if (isPlainObject(raw.rig.quadruped) && isPlainObject(raw.rig.quadruped.gait)) {
+      const g = raw.rig.quadruped.gait;
+      if (g.mode !== undefined && g.mode !== "walk" && g.mode !== "gallop" && g.mode !== "bound") {
+        errors.push("animal.rig.quadruped.gait.mode: must be walk | gallop | bound");
+      }
+      if (g.gallopThreshold !== undefined) {
+        checkNum(g.gallopThreshold, "animal.rig.quadruped.gait.gallopThreshold", 0.3, 4.0, errors);
+      }
+      if (g.boundCycleSec !== undefined) {
+        checkNum(g.boundCycleSec, "animal.rig.quadruped.gait.boundCycleSec", 0.2, 2.0, errors);
+      }
+      if (g.boundHeight !== undefined) {
+        checkNum(g.boundHeight, "animal.rig.quadruped.gait.boundHeight", 0.02, 1.5, errors);
+      }
+      if (g.boundPitchAmp !== undefined) {
+        checkNum(g.boundPitchAmp, "animal.rig.quadruped.gait.boundPitchAmp", 0.0, 0.8, errors);
+      }
+      if (g.boundCrouch !== undefined) {
+        checkNum(g.boundCrouch, "animal.rig.quadruped.gait.boundCrouch", 0.0, 0.2, errors);
+      }
+      if (g.boundLeadLag !== undefined) {
+        checkNum(g.boundLeadLag, "animal.rig.quadruped.gait.boundLeadLag", 0.0, 0.35, errors);
+      }
+      if (g.boundFlightDuty !== undefined) {
+        checkNum(g.boundFlightDuty, "animal.rig.quadruped.gait.boundFlightDuty", 0.25, 0.85, errors);
+      }
+    }
+    if (isPlainObject(raw.rig.swim)) {
+      if (raw.rig.swim.depthRange !== undefined) {
+        checkVec(raw.rig.swim.depthRange, 2, "animal.rig.swim.depthRange", errors, 0.05, 0.95);
+      }
+      if (raw.rig.swim.verticalSpeed !== undefined) {
+        checkNum(raw.rig.swim.verticalSpeed, "animal.rig.swim.verticalSpeed", 0.01, 2.0, errors);
+      }
+      if (raw.rig.swim.pitchGain !== undefined) {
+        checkNum(raw.rig.swim.pitchGain, "animal.rig.swim.pitchGain", 0.0, 6.0, errors);
+      }
+      if (raw.rig.swim.bankGain !== undefined) {
+        checkNum(raw.rig.swim.bankGain, "animal.rig.swim.bankGain", 0.0, 2.0, errors);
+      }
+    }
+    if (isPlainObject(raw.rig.hover)) {
+      if (raw.rig.hover.flightAltitudeRange !== undefined) {
+        checkVec(raw.rig.hover.flightAltitudeRange, 2, "animal.rig.hover.flightAltitudeRange", errors, 0.0, 0.9);
+      }
+      if (raw.rig.hover.verticalSpeed !== undefined) {
+        checkNum(raw.rig.hover.verticalSpeed, "animal.rig.hover.verticalSpeed", 0.01, 2.0, errors);
+      }
+      if (raw.rig.hover.glideThreshold !== undefined) {
+        checkNum(raw.rig.hover.glideThreshold, "animal.rig.hover.glideThreshold", 0.0, 1.0, errors);
+      }
+      if (raw.rig.hover.pitchGain !== undefined) {
+        checkNum(raw.rig.hover.pitchGain, "animal.rig.hover.pitchGain", 0.0, 4.0, errors);
+      }
+      if (raw.rig.hover.bankGain !== undefined) {
+        checkNum(raw.rig.hover.bankGain, "animal.rig.hover.bankGain", 0.0, 2.0, errors);
+      }
+      if (raw.rig.hover.canPerch !== undefined && typeof raw.rig.hover.canPerch !== "boolean") {
+        errors.push("animal.rig.hover.canPerch: expected boolean");
+      }
+      if (raw.rig.hover.foldedWingTip !== undefined) {
+        checkVec(raw.rig.hover.foldedWingTip, 3, "animal.rig.hover.foldedWingTip", errors, -2.0, 2.0);
+      }
+    }
   }
 
   if (!isPlainObject(raw.geometry) || !Array.isArray(raw.geometry.parts)) {

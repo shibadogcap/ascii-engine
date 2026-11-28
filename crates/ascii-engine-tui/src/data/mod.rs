@@ -387,4 +387,244 @@ mod tests {
             .create("stale", 0, &CastItem { species: "stale".into(), ..Default::default() })
             .is_some());
     }
+
+    fn custom_animal_json(id: &str, locomotion: &str, rig_extra: &str, behavior_extra: &str) -> String {
+        let tail_kind = if locomotion == "swim" { "fan_fin" } else { "curled" };
+        let bh = if behavior_extra.is_empty() {
+            String::new()
+        } else {
+            format!(", \"behavior\": {behavior_extra}")
+        };
+        format!(
+            r#"{{
+  "schemaVersion": 1,
+  "id": "{id}",
+  "label": {{ "en": "{id}" }},
+  "locomotion": "{locomotion}",
+  "defaultVariant": "def",
+  "rig": {{
+    "spine": {{ "hip": [-0.22, 0.42], "chest": [0.18, 0.46], "head": [0.32, 0.68] }}
+    {rig_extra}
+  }},
+  "geometry": {{
+    "parts": [
+      {{ "id": "torso", "space": "body", "shape": "round_cone", "op": "smin", "k": 0.08, "a": {{ "joint": "hip" }}, "b": {{ "joint": "chest" }}, "ra": 0.14, "rb": 0.16 }},
+      {{ "id": "skull", "space": "head", "shape": "sphere", "op": "union", "center": [0.0, 0.0, 0.0], "radius": 0.14 }}
+    ],
+    "tail": {{ "kind": "{tail_kind}" }}
+  }},
+  "materials": {{
+    "slots": [
+      {{ "name": "primary", "isPrimary": true }},
+      {{ "name": "accent" }},
+      {{ "name": "ink", "isInk": true }}
+    ],
+    "face": {{
+      "eyes": {{ "material": "ink", "center": [0.09, 0.02, 0.08], "radii": [0.03, 0.03, 0.03] }}
+    }}
+  }},
+  "variants": {{
+    "def": {{
+      "label": {{ "en": "Default" }},
+      "palettes": {{ "day": {{ "primary": [200, 120, 60], "accent": [240, 220, 200], "ink": [20, 20, 24] }} }}
+    }}
+  }}
+  {bh}
+}}"#
+        )
+    }
+
+    #[test]
+    fn data_driven_bound_and_gallop_gait() {
+        let simple_bg = sample_bg_json("stage", r#"[{"type":"horizon_line"}]"#);
+        let bg_spec = Arc::new(parse_background_spec(&parse_json(&simple_bg).unwrap()).unwrap());
+
+        let bound_rig = r#", "quadruped": { "sockets": [[0.24, 0.08], [0.24, -0.08], [-0.24, 0.08], [-0.24, -0.08]], "frontRootOffset": [0.06, -0.03, 0.08], "hindRootOffset": [-0.01, -0.02, 0.08], "frontLengths": [0.2, 0.2], "hindLengths": { "femurStand": 0.18, "femurFold": 0.15, "tibia": 0.17, "metatarsal": 0.17 }, "gait": { "mode": "bound", "boundCycleSec": 0.64, "boundHeight": 0.64, "boundPitchAmp": 0.34, "boundLeadLag": 0.0 }, "legRadii": { "frontUpper": [0.05, 0.04], "frontLower": [0.04, 0.03], "hindUpper": [0.07, 0.05], "hindMid": [0.05, 0.03], "hindLower": [0.03, 0.025], "paw": [0.04, 0.025, 0.03], "pawForwardOffset": 0.02, "blendK": 0.04 } }"#;
+        let bound_spec = Arc::new(parse_animal_spec(&parse_json(&custom_animal_json("hopper", "quadruped", bound_rig, "")).unwrap()).unwrap());
+
+        let gallop_rig = r#", "quadruped": { "sockets": [[0.24, 0.08], [0.24, -0.08], [-0.24, 0.08], [-0.24, -0.08]], "frontRootOffset": [0.06, -0.03, 0.08], "hindRootOffset": [-0.01, -0.02, 0.08], "frontLengths": [0.2, 0.2], "hindLengths": { "femurStand": 0.18, "femurFold": 0.15, "tibia": 0.17, "metatarsal": 0.17 }, "gait": { "mode": "walk", "gallopThreshold": 1.38, "boundCycleSec": 0.44, "boundHeight": 0.24, "boundPitchAmp": 0.2, "boundLeadLag": 0.14 }, "legRadii": { "frontUpper": [0.05, 0.04], "frontLower": [0.04, 0.03], "hindUpper": [0.07, 0.05], "hindMid": [0.05, 0.03], "hindLower": [0.03, 0.025], "paw": [0.04, 0.025, 0.03], "pawForwardOffset": 0.02, "blendK": 0.04 } }"#;
+        let gallop_spec = Arc::new(parse_animal_spec(&parse_json(&custom_animal_json("runner", "quadruped", gallop_rig, r#"{"default":"trot","cruiseSpeed":[0.55,0.8],"zoomiesSpeed":1.85}"#)).unwrap()).unwrap());
+
+        let mut bg_reg = BackgroundRegistry::new();
+        register_background_spec(&mut bg_reg, bg_spec);
+        let mut char_reg = CharacterRegistry::new();
+        register_animal_spec(&mut char_reg, bound_spec);
+        register_animal_spec(&mut char_reg, gallop_spec);
+
+        // 1. Bound gait jumps & pitches synchronously
+        let bg = bg_reg.create("stage", &BackgroundConfig::default()).unwrap();
+        let h_actor = char_reg.create("hopper", 0, &CastItem { species: "hopper".into(), behavior: Some("trot".into()), ..Default::default() }).unwrap();
+        let mut engine = SceneEngine::new(bg, vec![h_actor], char_reg);
+        let mut max_jump = 0.0_f64;
+        let mut max_pitch = -10.0_f64;
+        let mut min_pitch = 10.0_f64;
+        let mut max_paw_asym = 0.0_f64;
+        for _ in 0..24 {
+            engine.step(0.05, 100, 32);
+            let da = engine.actors[0].as_any_mut().downcast_ref::<DataCharacterActor>().unwrap();
+            let (_hop, jump, _, _, _) = da.debug_motion_state();
+            let pose = da.compute_pose();
+            max_jump = max_jump.max(jump);
+            max_pitch = max_pitch.max(pose.body_pitch);
+            min_pitch = min_pitch.min(pose.body_pitch);
+            if let (Some(fr), Some(fl)) = (pose.front_right, pose.front_left) {
+                max_paw_asym = max_paw_asym.max((fr.paw.x - fl.paw.x).abs());
+            }
+        }
+        assert!(max_jump > 0.35, "expected bound jump > 0.35, got {max_jump}");
+        assert!(max_pitch > 0.05 && min_pitch < -0.02, "expected pitch oscillation, got {min_pitch}..{max_pitch}");
+        assert!(max_paw_asym < 0.03, "expected symmetric paws for leadLag=0, got {max_paw_asym}");
+
+        // 2. Walk stays walk on trot, transitions to asymmetric gallop on zoomies
+        assert!(engine.switch_hero_species("runner", None));
+        {
+            let da = engine.actors[0].as_any_mut().downcast_mut::<DataCharacterActor>().unwrap();
+            da.set_behavior_still("trot");
+        }
+        for _ in 0..20 {
+            engine.step(0.05, 100, 32);
+            let da = engine.actors[0].as_any_mut().downcast_ref::<DataCharacterActor>().unwrap();
+            let (hop, jump, _, _, _) = da.debug_motion_state();
+            assert!(!hop && jump == 0.0, "expected standard walk/trot below threshold");
+        }
+        {
+            let da = engine.actors[0].as_any_mut().downcast_mut::<DataCharacterActor>().unwrap();
+            da.set_behavior_timed("zoomies", 5.0);
+        }
+        let mut gallop_seen = false;
+        let mut gallop_max_jump = 0.0_f64;
+        let mut gallop_max_asym = 0.0_f64;
+        for _ in 0..24 {
+            engine.step(0.05, 100, 32);
+            let da = engine.actors[0].as_any_mut().downcast_ref::<DataCharacterActor>().unwrap();
+            let (hop, jump, _, _, _) = da.debug_motion_state();
+            let pose = da.compute_pose();
+            if hop {
+                gallop_seen = true;
+            }
+            gallop_max_jump = gallop_max_jump.max(jump);
+            if let (Some(fr), Some(fl)) = (pose.front_right, pose.front_left) {
+                gallop_max_asym = gallop_max_asym.max((fr.paw.x - fl.paw.x).abs());
+            }
+        }
+        assert!(gallop_seen && gallop_max_jump > 0.12, "expected gallop transition in zoomies (jump={gallop_max_jump})");
+        assert!(gallop_max_asym > 0.025, "expected asymmetric leading/trailing paws in gallop, got {gallop_max_asym}");
+    }
+
+    #[test]
+    fn swim_and_hover_3d_vertical_and_perch() {
+        let simple_bg = sample_bg_json("stage", r#"[{"type":"horizon_line"}]"#);
+        let bg_spec = Arc::new(parse_background_spec(&parse_json(&simple_bg).unwrap()).unwrap());
+
+        let swim_rig = r#", "swim": { "baseAltitude": 0.42, "bobAmp": 0.06, "bobFreq": 1.6, "undulateFreq": 4.2, "undulateAmp": 0.08, "depthRange": [0.22, 0.82], "verticalSpeed": 0.3, "pitchGain": 2.2, "bankGain": 0.2, "fins": [{ "attach": "chest", "a": [0.0, -0.04, 0.08], "b": [-0.1, -0.1, 0.16], "ra": 0.03, "rb": 0.015, "mirrorZ": true, "waveAmp": 0.04 }] }"#;
+        let fish_spec = Arc::new(parse_animal_spec(&parse_json(&custom_animal_json("fishy", "swim", swim_rig, "")).unwrap()).unwrap());
+
+        let hover_perch_rig = r#", "hover": { "baseAltitude": 0.2, "bobAmp": 0.04, "bobFreq": 1.7, "wingFlapFreq": 8.5, "wingFlapAmp": 0.24, "flightAltitudeRange": [0.18, 0.46], "verticalSpeed": 0.28, "canPerch": true, "foldedWingTip": [-0.11, -0.15, 0.145], "wing": { "rootOffset": [0.0, 0.04, 0.1], "tipOffset": [-0.14, 0.16, 0.3], "ra": 0.05, "rb": 0.018 } }"#;
+        let perch_spec = Arc::new(parse_animal_spec(&parse_json(&custom_animal_json("owly", "hover", hover_perch_rig, "")).unwrap()).unwrap());
+
+        let hover_air_rig = r#", "hover": { "baseAltitude": 0.2, "bobAmp": 0.04, "bobFreq": 2.0, "wingFlapFreq": 14.0, "wingFlapAmp": 0.22, "flightAltitudeRange": [0.2, 0.44], "verticalSpeed": 0.24, "canPerch": false, "wing": { "rootOffset": [0.0, 0.04, 0.08], "tipOffset": [-0.1, 0.14, 0.24], "ra": 0.04, "rb": 0.018 } }"#;
+        let hummer_spec = Arc::new(parse_animal_spec(&parse_json(&custom_animal_json("hummer", "hover", hover_air_rig, "")).unwrap()).unwrap());
+
+        let mut bg_reg = BackgroundRegistry::new();
+        register_background_spec(&mut bg_reg, bg_spec);
+        let mut char_reg = CharacterRegistry::new();
+        register_animal_spec(&mut char_reg, fish_spec);
+        register_animal_spec(&mut char_reg, perch_spec);
+        register_animal_spec(&mut char_reg, hummer_spec);
+
+        let bg = bg_reg.create("stage", &BackgroundConfig::default()).unwrap();
+        let fish = char_reg.create("fishy", 0, &CastItem { species: "fishy".into(), behavior: Some("trot".into()), ..Default::default() }).unwrap();
+        let mut engine = SceneEngine::new(bg, vec![fish], char_reg);
+
+        let mut min_sy = 1.0_f64;
+        let mut max_sy = 0.0_f64;
+        let mut max_pitch = 0.0_f64;
+        for _ in 0..45 {
+            engine.step(0.1, 100, 32);
+            let da = engine.actors[0].as_any_mut().downcast_ref::<DataCharacterActor>().unwrap();
+            let (_, _, sy, _, _) = da.debug_motion_state();
+            let pose = da.compute_pose();
+            assert!((0.22..=0.82).contains(&sy), "swim depth out of range: {sy}");
+            min_sy = min_sy.min(sy);
+            max_sy = max_sy.max(sy);
+            max_pitch = max_pitch.max(pose.body_pitch.abs());
+        }
+        assert!(max_sy - min_sy > 0.05 || max_pitch > 0.02, "expected 3D vertical swim movement");
+
+        assert!(engine.switch_hero_species("owly", None));
+        {
+            let da = engine.actors[0].as_any_mut().downcast_mut::<DataCharacterActor>().unwrap();
+            da.set_behavior_still("trot");
+        }
+        engine.step(0.1, 100, 32);
+        {
+            let da = engine.actors[0].as_any_mut().downcast_ref::<DataCharacterActor>().unwrap();
+            let (_, _, _, lift, fold) = da.debug_motion_state();
+            assert!(lift > 0.14 && fold < 0.2, "expected owl airborne in trot (lift={lift}, fold={fold})");
+        }
+        {
+            let da = engine.actors[0].as_any_mut().downcast_mut::<DataCharacterActor>().unwrap();
+            da.set_behavior_timed("sit", 6.0);
+        }
+        for _ in 0..40 {
+            engine.step(0.1, 100, 32);
+        }
+        {
+            let da = engine.actors[0].as_any_mut().downcast_ref::<DataCharacterActor>().unwrap();
+            let (_, _, _, lift, fold) = da.debug_motion_state();
+            let pose = da.compute_pose();
+            assert!(lift < 0.04 && fold > 0.85, "expected owl landed and folded wings (lift={lift}, fold={fold})");
+            let wr = pose.wing_right.expect("wing_right");
+            assert!(wr.tip.y < pose.chest.y, "expected folded wing tip below chest");
+        }
+
+        assert!(engine.switch_hero_species("hummer", None));
+        {
+            let da = engine.actors[0].as_any_mut().downcast_mut::<DataCharacterActor>().unwrap();
+            da.set_behavior_still("sit");
+        }
+        for _ in 0..10 {
+            engine.step(0.1, 100, 32);
+        }
+        {
+            let da = engine.actors[0].as_any_mut().downcast_ref::<DataCharacterActor>().unwrap();
+            let (_, _, _, lift, fold) = da.debug_motion_state();
+            assert!(lift > 0.16 && fold < 0.1, "expected canPerch=false bird to stay airborne");
+        }
+    }
+
+    #[test]
+    fn tatami_room_perspective_renders_cleanly() {
+        let room_json = r##"{
+  "schemaVersion": 1,
+  "id": "washitsu",
+  "label": { "en": "Washitsu" },
+  "space": { "kind": "perspective_ground", "horizonY": 0.42, "floorBottomY": 0.9, "perspPow": 1.35 },
+  "themes": {
+    "day": { "isDark": false, "background": "#f4efe4", "monoInk": [44, 38, 32], "monoMid": [108, 94, 78], "monoMuted": [164, 148, 126], "monoAccent": [186, 98, 46] },
+    "night": { "isDark": true, "background": "#12151e", "monoInk": [232, 226, 214], "monoMid": [162, 152, 142], "monoMuted": [96, 94, 104], "monoAccent": [234, 166, 94] }
+  },
+  "layers": [
+    { "type": "room_frame", "wallBottomY": 0.42, "floorPattern": "tatami", "window": { "x0": 0.34, "x1": 0.86, "y0": 0.12, "y1": 0.4, "mullions": true, "showSky": true } }
+  ]
+}"##;
+        let bg_spec = Arc::new(parse_background_spec(&parse_json(room_json).unwrap()).unwrap());
+        let mut bg_reg = BackgroundRegistry::new();
+        register_background_spec(&mut bg_reg, bg_spec);
+
+        for th in ["day", "night"] {
+            let cfg = BackgroundConfig {
+                theme: Some(th.to_string()),
+                ..Default::default()
+            };
+            let mut bg = bg_reg.create("washitsu", &cfg).unwrap();
+            let mut grid = Grid::new(100, 32);
+            bg.render(&mut grid, 0.5);
+            let non_space = grid.cells.iter().filter(|c| c.ch != ' ').count();
+            let has_persp = grid.cells.iter().any(|c| c.ch == '/' || c.ch == '\\');
+            let has_beam = grid.cells.iter().any(|c| c.ch == '=');
+            assert!(non_space > 120, "expected rich washitsu cells for {th}, got {non_space}");
+            assert!(has_persp && has_beam, "expected perspective diagonals and beams for {th}");
+        }
+    }
 }

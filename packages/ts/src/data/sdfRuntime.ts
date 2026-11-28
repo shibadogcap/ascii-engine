@@ -73,6 +73,7 @@ export interface DataAnimalPose {
   napBlend: number;
   sitBlend: number;
   altitudeY: number;
+  bodyPitch?: number;
 }
 
 interface ResolvedBodyPart {
@@ -113,6 +114,9 @@ export interface PreparedDataAnimalSDF {
   cosRoll: number;
   sinRoll: number;
   hasRoll: boolean;
+  cosPitch: number;
+  sinPitch: number;
+  hasPitch: boolean;
   bodyParts: ResolvedBodyPart[];
   headParts: SdfPartSpec[];
   earParts: SdfPartSpec[];
@@ -253,6 +257,10 @@ export function prepareDataAnimalSDF(
   const hasRoll = Math.abs(pose.rollAngle) > 1e-4;
   const cosRoll = hasRoll ? Math.cos(-pose.rollAngle) : 1;
   const sinRoll = hasRoll ? Math.sin(-pose.rollAngle) : 0;
+  const pitch = pose.bodyPitch ?? 0;
+  const hasPitch = Math.abs(pitch) > 1e-4;
+  const cosPitch = hasPitch ? Math.cos(pitch) : 1;
+  const sinPitch = hasPitch ? Math.sin(pitch) : 0;
 
   const bodyParts: ResolvedBodyPart[] = [];
   const headParts: SdfPartSpec[] = [];
@@ -518,6 +526,9 @@ export function prepareDataAnimalSDF(
     cosRoll,
     sinRoll,
     hasRoll,
+    cosPitch,
+    sinPitch,
+    hasPitch,
     bodyParts,
     headParts,
     earParts,
@@ -558,6 +569,13 @@ export function evalDataAnimalSDF(
     const cy = py0 - 0.3;
     py = 0.3 + cy * s.cosRoll - pz0 * s.sinRoll;
     pz = cy * s.sinRoll + pz0 * s.cosRoll;
+  }
+  if (s.hasPitch) {
+    const cy = py - 0.35;
+    const rx = px * s.cosPitch + cy * s.sinPitch;
+    const ry = -px * s.sinPitch + cy * s.cosPitch;
+    px = rx;
+    py = 0.35 + ry;
   }
 
   let d = 1e6;
@@ -796,6 +814,13 @@ export function classifyDataAnimalMaterial(
     const cy = py0 - 0.3;
     py = 0.3 + cy * s.cosRoll - pz0 * s.sinRoll;
     pz = cy * s.sinRoll + pz0 * s.cosRoll;
+  }
+  if (s.hasPitch) {
+    const cy = py - 0.35;
+    const rx = px * s.cosPitch + cy * s.sinPitch;
+    const ry = -px * s.sinPitch + cy * s.cosPitch;
+    px = rx;
+    py = 0.35 + ry;
   }
 
   const idxOf = (name: string | undefined, fallback = 0): number =>

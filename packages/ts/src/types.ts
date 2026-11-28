@@ -77,6 +77,7 @@ export interface HeadlessSceneOptions extends SceneEngineOptions {
   rows?: number;
   cellW?: number;
   cellH?: number;
+  size?: number;
   behavior?: string;
   heading?: number;
 }
@@ -106,10 +107,14 @@ export interface SceneController {
   setSize(width?: number, height?: number): void;
   setEnvironment(enabled: boolean): void;
   setBehaviorAll(behavior: string): void;
+  setHeadingAll(headingRad: number): void;
+  setActorScaleAll(size: number): void;
+  stepOnce(dt?: number): void;
   tossBall(normX?: number, normY?: number): void;
   petNearest(normX?: number, normY?: number): void;
   triggerVisitor(species?: string): void;
   toAsciiText(): string;
+  toSvg(opts?: { fontSize?: number; title?: string }): string;
   pause(): void;
   resume(): void;
   destroy(): void;

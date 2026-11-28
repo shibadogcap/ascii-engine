@@ -317,6 +317,13 @@ impl Default for TailSpec {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum QuadGaitMode {
+    Walk,
+    Gallop,
+    Bound,
+}
+
 #[derive(Clone, Debug)]
 pub struct QuadGaitSpec {
     pub trot_threshold: f64,
@@ -332,6 +339,14 @@ pub struct QuadGaitSpec {
     pub max_lift: f64,
     pub lift_max_speed: f64,
     pub tether_radius: f64,
+    pub mode: QuadGaitMode,
+    pub gallop_threshold: Option<f64>,
+    pub bound_cycle_sec: Option<f64>,
+    pub bound_height: Option<f64>,
+    pub bound_pitch_amp: Option<f64>,
+    pub bound_crouch: Option<f64>,
+    pub bound_lead_lag: Option<f64>,
+    pub bound_flight_duty: Option<f64>,
 }
 
 impl Default for QuadGaitSpec {
@@ -350,6 +365,14 @@ impl Default for QuadGaitSpec {
             max_lift: 0.135,
             lift_max_speed: 1.95,
             tether_radius: 0.32,
+            mode: QuadGaitMode::Walk,
+            gallop_threshold: None,
+            bound_cycle_sec: None,
+            bound_height: None,
+            bound_pitch_amp: None,
+            bound_crouch: None,
+            bound_lead_lag: None,
+            bound_flight_duty: None,
         }
     }
 }
@@ -436,6 +459,11 @@ pub struct SwimRigSpec {
     pub bob_freq: f64,
     pub undulate_freq: f64,
     pub undulate_amp: f64,
+    pub depth_min: f64,
+    pub depth_max: f64,
+    pub vertical_speed: f64,
+    pub pitch_gain: f64,
+    pub bank_gain: f64,
     pub fins: Vec<SwimFinSpec>,
 }
 
@@ -454,6 +482,14 @@ pub struct HoverRigSpec {
     pub bob_freq: f64,
     pub wing_flap_freq: f64,
     pub wing_flap_amp: f64,
+    pub flight_min: f64,
+    pub flight_max: f64,
+    pub vertical_speed: f64,
+    pub glide_threshold: f64,
+    pub pitch_gain: f64,
+    pub bank_gain: f64,
+    pub can_perch: bool,
+    pub folded_wing_tip: Option<[f64; 3]>,
     pub wing: Option<WingSpec>,
     pub perch_legs: Option<PerchLegsSpec>,
 }
@@ -1073,6 +1109,63 @@ fn parse_rig_spec(rig_opt: Option<&JsonValue>, errors: &mut Vec<String>) -> RigS
             if let Some(v) = g.get_f64("maxLift") { gait.max_lift = v; }
             if let Some(v) = g.get_f64("liftMaxSpeed") { gait.lift_max_speed = v; }
             if let Some(v) = g.get_f64("tetherRadius") { gait.tether_radius = v; }
+            if let Some(mode) = g.get_str("mode") {
+                match mode {
+                    "bound" => gait.mode = QuadGaitMode::Bound,
+                    "gallop" => gait.mode = QuadGaitMode::Gallop,
+                    "walk" => gait.mode = QuadGaitMode::Walk,
+                    _ => errors.push("animal.rig.quadruped.gait.mode: must be walk | gallop | bound".to_string()),
+                }
+            }
+            if let Some(v) = g.get_f64("gallopThreshold") {
+                if !(0.3..=4.0).contains(&v) {
+                    errors.push("animal.rig.quadruped.gait.gallopThreshold: expected number in [0.3, 4.0]".to_string());
+                } else {
+                    gait.gallop_threshold = Some(v);
+                }
+            }
+            if let Some(v) = g.get_f64("boundCycleSec") {
+                if !(0.2..=2.0).contains(&v) {
+                    errors.push("animal.rig.quadruped.gait.boundCycleSec: expected number in [0.2, 2.0]".to_string());
+                } else {
+                    gait.bound_cycle_sec = Some(v);
+                }
+            }
+            if let Some(v) = g.get_f64("boundHeight") {
+                if !(0.02..=1.5).contains(&v) {
+                    errors.push("animal.rig.quadruped.gait.boundHeight: expected number in [0.02, 1.5]".to_string());
+                } else {
+                    gait.bound_height = Some(v);
+                }
+            }
+            if let Some(v) = g.get_f64("boundPitchAmp") {
+                if !(0.0..=0.8).contains(&v) {
+                    errors.push("animal.rig.quadruped.gait.boundPitchAmp: expected number in [0.0, 0.8]".to_string());
+                } else {
+                    gait.bound_pitch_amp = Some(v);
+                }
+            }
+            if let Some(v) = g.get_f64("boundCrouch") {
+                if !(0.0..=0.2).contains(&v) {
+                    errors.push("animal.rig.quadruped.gait.boundCrouch: expected number in [0.0, 0.2]".to_string());
+                } else {
+                    gait.bound_crouch = Some(v);
+                }
+            }
+            if let Some(v) = g.get_f64("boundLeadLag") {
+                if !(0.0..=0.35).contains(&v) {
+                    errors.push("animal.rig.quadruped.gait.boundLeadLag: expected number in [0.0, 0.35]".to_string());
+                } else {
+                    gait.bound_lead_lag = Some(v);
+                }
+            }
+            if let Some(v) = g.get_f64("boundFlightDuty") {
+                if !(0.25..=0.85).contains(&v) {
+                    errors.push("animal.rig.quadruped.gait.boundFlightDuty: expected number in [0.25, 0.85]".to_string());
+                } else {
+                    gait.bound_flight_duty = Some(v);
+                }
+            }
         }
         let lr = q.get("legRadii");
         let leg_radii = QuadLegRadii {
@@ -1188,12 +1281,21 @@ fn parse_rig_spec(rig_opt: Option<&JsonValue>, errors: &mut Vec<String>) -> RigS
                 });
             }
         }
+        let depth_range = sw
+            .get("depthRange")
+            .and_then(|v| parse_vec2(v, "swim.depthRange", 0.05, 0.95, errors))
+            .unwrap_or([0.22, 0.82]);
         SwimRigSpec {
             base_altitude: sw.get_f64("baseAltitude").unwrap_or(0.45),
             bob_amp: sw.get_f64("bobAmp").unwrap_or(0.08),
             bob_freq: sw.get_f64("bobFreq").unwrap_or(1.4),
             undulate_freq: sw.get_f64("undulateFreq").unwrap_or(4.2),
             undulate_amp: sw.get_f64("undulateAmp").unwrap_or(0.08),
+            depth_min: depth_range[0].min(depth_range[1]),
+            depth_max: depth_range[0].max(depth_range[1]),
+            vertical_speed: sw.get_f64("verticalSpeed").unwrap_or(0.22).clamp(0.01, 2.0),
+            pitch_gain: sw.get_f64("pitchGain").unwrap_or(2.1).clamp(0.0, 6.0),
+            bank_gain: sw.get_f64("bankGain").unwrap_or(0.18).clamp(0.0, 2.0),
             fins,
         }
     });
@@ -1228,12 +1330,27 @@ fn parse_rig_spec(rig_opt: Option<&JsonValue>, errors: &mut Vec<String>) -> RigS
                 .and_then(|v| parse_vec3(v, "hover.perchLegs.foot", 0.005, 0.5, errors))
                 .unwrap_or([0.04, 0.014, 0.03]),
         });
+        let flight_range = hv
+            .get("flightAltitudeRange")
+            .and_then(|v| parse_vec2(v, "hover.flightAltitudeRange", 0.0, 0.9, errors))
+            .unwrap_or([0.16, 0.44]);
+        let folded_wing_tip = hv
+            .get("foldedWingTip")
+            .and_then(|v| parse_vec3(v, "hover.foldedWingTip", -2.0, 2.0, errors));
         HoverRigSpec {
             base_altitude: hv.get_f64("baseAltitude").unwrap_or(0.4),
             bob_amp: hv.get_f64("bobAmp").unwrap_or(0.08),
             bob_freq: hv.get_f64("bobFreq").unwrap_or(2.2),
             wing_flap_freq: hv.get_f64("wingFlapFreq").unwrap_or(12.0),
             wing_flap_amp: hv.get_f64("wingFlapAmp").unwrap_or(0.18),
+            flight_min: flight_range[0].min(flight_range[1]),
+            flight_max: flight_range[0].max(flight_range[1]),
+            vertical_speed: hv.get_f64("verticalSpeed").unwrap_or(0.24).clamp(0.01, 2.0),
+            glide_threshold: hv.get_f64("glideThreshold").unwrap_or(0.025).clamp(0.0, 1.0),
+            pitch_gain: hv.get_f64("pitchGain").unwrap_or(1.15).clamp(0.0, 4.0),
+            bank_gain: hv.get_f64("bankGain").unwrap_or(0.24).clamp(0.0, 2.0),
+            can_perch: hv.get_bool("canPerch").unwrap_or(true),
+            folded_wing_tip,
             wing,
             perch_legs,
         }

@@ -62,6 +62,7 @@ pub struct DataAnimalPose {
     pub tongue_amount: f64,
     pub nap_blend: f64,
     pub altitude_y: f64,
+    pub body_pitch: f64,
 }
 
 struct ResolvedBodyPart {
@@ -301,6 +302,9 @@ pub struct DataAnimalSdfVolume {
     cos_roll: f64,
     sin_roll: f64,
     has_roll: bool,
+    cos_pitch: f64,
+    sin_pitch: f64,
+    has_pitch: bool,
     body_parts: Vec<ResolvedBodyPart>,
     head_part_indices: Vec<usize>,
     ear_part_indices: Vec<usize>,
@@ -348,6 +352,9 @@ impl DataAnimalSdfVolume {
         let has_roll = pose.roll_angle.abs() > 1e-4;
         let cos_roll = if has_roll { (-pose.roll_angle).cos() } else { 1.0 };
         let sin_roll = if has_roll { (-pose.roll_angle).sin() } else { 0.0 };
+        let has_pitch = pose.body_pitch.abs() > 1e-4;
+        let cos_pitch = if has_pitch { pose.body_pitch.cos() } else { 1.0 };
+        let sin_pitch = if has_pitch { pose.body_pitch.sin() } else { 0.0 };
 
         let mut body_parts = Vec::new();
         let mut head_part_indices = Vec::new();
@@ -639,6 +646,9 @@ impl DataAnimalSdfVolume {
             cos_roll,
             sin_roll,
             has_roll,
+            cos_pitch,
+            sin_pitch,
+            has_pitch,
             body_parts,
             head_part_indices,
             ear_part_indices,
@@ -668,16 +678,24 @@ impl DataAnimalSdfVolume {
     }
 
     #[inline]
-    fn roll_adjust(&self, p: V3) -> V3 {
-        if !self.has_roll {
-            return p;
+    fn pose_adjust(&self, p0: V3) -> V3 {
+        let mut p = if self.has_roll {
+            let cy = p0.y - 0.3;
+            v3(
+                p0.x,
+                0.3 + cy * self.cos_roll - p0.z * self.sin_roll,
+                cy * self.sin_roll + p0.z * self.cos_roll,
+            )
+        } else {
+            p0
+        };
+        if self.has_pitch {
+            let cy = p.y - 0.35;
+            let rx = p.x * self.cos_pitch + cy * self.sin_pitch;
+            let ry = -p.x * self.sin_pitch + cy * self.cos_pitch;
+            p = v3(rx, 0.35 + ry, p.z);
         }
-        let cy = p.y - 0.3;
-        v3(
-            p.x,
-            0.3 + cy * self.cos_roll - p.z * self.sin_roll,
-            cy * self.sin_roll + p.z * self.cos_roll,
-        )
+        p
     }
 
     #[inline]
@@ -706,7 +724,7 @@ impl SdfVolume for DataAnimalSdfVolume {
     }
 
     fn eval_sdf(&self, p0: V3) -> f64 {
-        let p = self.roll_adjust(p0);
+        let p = self.pose_adjust(p0);
         let pose = &self.pose;
         let mut d = 1e6_f64;
 
@@ -937,7 +955,7 @@ impl SdfVolume for DataAnimalSdfVolume {
     }
 
     fn classify(&self, p0: V3) -> u8 {
-        let p = self.roll_adjust(p0);
+        let p = self.pose_adjust(p0);
         let pose = &self.pose;
 
         if self.collar {

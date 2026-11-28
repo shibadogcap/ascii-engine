@@ -297,6 +297,7 @@ export interface RenderSdfActorParams {
   groundY: number;
   jumpOffset: number;
   altitudeY?: number;
+  screenLiftPx?: number;
   scalePx: number;
   heading: number;
   laneDepthOffset: number;
@@ -336,17 +337,19 @@ export function renderSdfActorToGrid(params: RenderSdfActorParams): void {
     writeCell,
   } = params;
   const altitudeY = params.altitudeY ?? 0;
+  const screenLiftPx = params.screenLiftPx ?? 0;
   const { cols, rows, cellW, cellH, offsetX, offsetY } = viewport;
   const invScale = 1 / Math.max(1, scalePx);
-  const bodyBaseY = groundY - (jumpOffset + altitudeY) * scalePx * 0.4;
+  const bodyBaseY = groundY - (jumpOffset + altitudeY) * scalePx * 0.4 - screenLiftPx;
 
   const isShadedMono = style === "shaded";
   const isSilhouette = style === "silhouette";
 
   if (!isSilhouette && (params.shadow?.enabled ?? true)) {
     const sh = lighting.shadow;
-    const elev = jumpOffset + altitudeY;
-    const airShrink = Math.max(0.45, 1 - elev * 0.55);
+    const elev = jumpOffset + altitudeY + screenLiftPx / Math.max(1, scalePx * 0.45);
+    const airShrink = Math.max(0.22, 1 - elev * 0.38);
+    const shadowFade = Math.max(0.25, 1 - elev * 0.28);
     const ch = Math.abs(Math.cos(heading));
     const rxMin = params.shadow?.rxMin ?? 0.24;
     const rxSpan = params.shadow?.rxHeadingSpan ?? 0.24;
@@ -368,7 +371,7 @@ export function renderSdfActorToGrid(params: RenderSdfActorParams): void {
         const nx = (px - worldX) / Math.max(1, shadowRx);
         const d2 = nx * nx + ny * ny;
         if (d2 < 1) {
-          const dens = (1 - d2) * (lighting.isDark ? 0.24 : 0.26) * airShrink;
+          const dens = (1 - d2) * (lighting.isDark ? 0.24 : 0.26) * shadowFade;
           const sym = dens > 0.15 ? ":" : dens > 0.07 ? "." : " ";
           if (sym !== " ") {
             writeCell(col, row, sym, sh.r, sh.g, sh.b, 80);
@@ -542,6 +545,7 @@ export interface SkeletonTransform {
   groundY: number;
   jumpOffset: number;
   altitudeY?: number;
+  screenLiftPx?: number;
   scalePx: number;
 }
 
@@ -556,13 +560,14 @@ export function renderWireframeSkeleton(
   const sh = Math.sin(transform.heading);
   const { cellW, cellH, offsetX, offsetY } = viewport;
   const elev = transform.jumpOffset + (transform.altitudeY ?? 0);
+  const screenLiftPx = transform.screenLiftPx ?? 0;
 
   const project = (v: { x: number; y: number; z: number }): { col: number; row: number } => {
     const wx = v.x * ch - v.z * sh;
     const wz = v.x * sh + v.z * ch;
     const wy = v.y + elev * 0.4;
     const scrX = transform.worldX + wx * transform.scalePx;
-    const scrY = transform.groundY - (wy * CAM_COS_P - wz * CAM_SIN_P) * transform.scalePx;
+    const scrY = transform.groundY - (wy * CAM_COS_P - wz * CAM_SIN_P) * transform.scalePx - screenLiftPx;
     return {
       col: (scrX - offsetX) / cellW - 0.5,
       row: (scrY - offsetY) / cellH - 0.5,
