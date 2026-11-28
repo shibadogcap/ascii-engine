@@ -8,7 +8,7 @@ use crate::core::background::{BackgroundConfig, SceneBackground};
 use crate::core::grid::Grid;
 use crate::core::matcher::glyph_for;
 use crate::core::math::{clamp, lerp_rgb, mulberry32, Rgb};
-use crate::core::scene::{SceneLighting, SceneSpace};
+use crate::core::scene::{depth_for_z, SceneLighting, SceneSpace, StagePerch, WaterZone};
 use crate::data::spec::{
     parse_hex_color, BackgroundLayerSpec, BackgroundSpecV1, BackgroundThemeColorsSpec,
     HillCurveSpec,
@@ -22,6 +22,8 @@ pub struct DataSpace {
     pub persp: f64,
     pub scale_min: f64,
     pub scale_max: f64,
+    pub water: Option<WaterZone>,
+    pub perches: Vec<StagePerch>,
 }
 
 impl SceneSpace for DataSpace {
@@ -61,6 +63,14 @@ impl SceneSpace for DataSpace {
         let max_s = 230.0_f64.min(css_h * 0.44).min(css_w * 0.35);
         let clamped = clamp(base, min_s, max_s.max(min_s));
         clamped * size * (self.scale_min + z.clamp(0.0, 1.0) * (self.scale_max - self.scale_min))
+    }
+
+    fn water_zone(&self) -> Option<&WaterZone> {
+        self.water.as_ref()
+    }
+
+    fn perches(&self) -> &[StagePerch] {
+        &self.perches
     }
 }
 
@@ -337,6 +347,8 @@ impl DataSceneBackground {
             persp: spec.space.persp_pow,
             scale_min: spec.space.scale_min,
             scale_max: spec.space.scale_max,
+            water: spec.space.water.clone(),
+            perches: spec.space.perches.clone(),
         };
 
         let day_spec = spec.themes.get("day").expect("day theme required");
@@ -1105,12 +1117,267 @@ impl SceneBackground for DataSceneBackground {
                     }
                 }
 
+                BackgroundLayerSpec::TankFrame {
+                    hood_height_y,
+                    wall_bottom_y,
+                    rock_silhouette,
+                    caustic_rays,
+                    caustic_bed,
+                    ray_count,
+                    glass_sheen,
+                } => {
+                    let hood_bot = ((rows as f64 * hood_height_y).round() as usize)
+                        .clamp(2, ((rows as f64 * 0.22).floor() as usize).max(2));
+                    let left_col = ((cols as f64 * 0.08).round() as usize).clamp(3, cols / 3);
+                    let right_col = ((cols as f64 * 0.92).round() as usize)
+                        .clamp(left_col + 12, cols.saturating_sub(4));
+                    let sand_top = ((rows as f64 * wall_bottom_y.unwrap_or(0.78)).round() as usize)
+                        .clamp(hood_bot + 8, rows.saturating_sub(3));
+                    let vp_col = cols as f64 * 0.5;
+                    let vp_row = ((hood_bot + sand_top) as f64 * 0.48).round() as i64;
+
+                    let frame_col = pal.mono_mid;
+                    let dim_frame = pal.mono_muted;
+                    let light_bar = pal.celestial;
+                    let beam_col = pal.celestial_glow;
+                    let water_line = lerp_rgb(pal.celestial, pal.sky_top, 0.45);
+                    let sand_col = pal.ground;
+                    let rock_far = pal.accent_far;
+
+                    let span_w = (right_col - left_col) as f64;
+                    let lamp_l = left_col + ((span_w * 0.2).floor() as usize).max(3);
+                    let lamp_r = right_col - ((span_w * 0.2).floor() as usize).max(3);
+                    let vp_hood_span = (vp_row - hood_bot as i64).max(1) as f64;
+                    for r in 0..hood_bot.saturating_sub(1) {
+                        let t_hood = (hood_bot.saturating_sub(1) - r) as f64 / vp_hood_span;
+                        let h_l = (left_col as f64 + (left_col as f64 - vp_col) * t_hood).round() as i64;
+                        let h_r = (right_col as f64 + (right_col as f64 - vp_col) * t_hood).round() as i64;
+                        grid.write(h_l, r as i64, '\\', frame_col, 93.5);
+                        grid.write(h_r, r as i64, '/', frame_col, 93.5);
+                        let c0 = (h_l + 1).max(0) as usize;
+                        let c1 = h_r.min(cols as i64).max(0) as usize;
+                        for col in c0..c1 {
+                            if r + 2 == hood_bot && col >= lamp_l && col <= lamp_r {
+                                grid.write(col as i64, r as i64, '=', light_bar, 92.5);
+                            } else if col % 4 == 0 {
+                                grid.write(col as i64, r as i64, '-', dim_frame, 95.5);
+                            }
+                        }
+                    }
+
+                    for col in left_col..=right_col {
+                        let in_lamp = col >= lamp_l && col <= lamp_r && col != left_col && col != right_col;
+                        let top_ch = if col == left_col || col == right_col {
+                            '+'
+                        } else if in_lamp {
+                            '='
+                        } else {
+                            '-'
+                        };
+                        grid.write(
+                            col as i64,
+                            hood_bot.saturating_sub(1) as i64,
+                            top_ch,
+                            if in_lamp { light_bar } else { frame_col },
+                            93.0,
+                        );
+                        let bot_ch = if col == left_col || col == right_col { '+' } else { '-' };
+                        grid.write(col as i64, sand_top as i64, bot_ch, frame_col, 95.0);
+                    }
+                    for row in hood_bot..sand_top {
+                        grid.write(left_col as i64, row as i64, '|', frame_col, 93.5);
+                        grid.write(right_col as i64, row as i64, '|', frame_col, 93.5);
+                    }
+                    let vp_bot_span = (sand_top as i64 - vp_row).max(1) as f64;
+                    for row in (sand_top + 1)..rows {
+                        let t_bot = (row - sand_top) as f64 / vp_bot_span;
+                        let c_l = (left_col as f64 + (left_col as f64 - vp_col) * t_bot).round() as i64;
+                        let c_r = (right_col as f64 + (right_col as f64 - vp_col) * t_bot).round() as i64;
+                        grid.write(c_l, row as i64, '/', frame_col, 94.0);
+                        grid.write(c_r, row as i64, '\\', frame_col, 94.0);
+                    }
+
+                    for col in 1..cols.saturating_sub(1) {
+                        let w_off = ((col as f64 * 0.24 + t * 1.8).sin() * 0.58).round() as i64;
+                        let sr = (hood_bot as i64 + w_off).clamp(hood_bot as i64, (rows.saturating_sub(4)) as i64);
+                        let crest_ch = if (col + (t * 2.8).floor() as usize) % 3 == 0 { '~' } else { '-' };
+                        grid.write(col as i64, sr, crest_ch, water_line, 92.5);
+                        if sr + 1 < sand_top as i64 {
+                            let sub_ch = if (col + (t * 2.0).floor() as usize) % 4 == 0 { '~' } else { '.' };
+                            grid.write(col as i64, sr + 1, sub_ch, pal.sky_top, 95.5);
+                        }
+                    }
+
+                    if *rock_silhouette {
+                        for col in (left_col + 2)..right_col.saturating_sub(1) {
+                            let nx = (col - left_col) as f64 / span_w.max(1.0);
+                            let hump = (nx * 5.2 + 0.4).sin() * 1.6 + (nx * 11.3 - 1.1).cos() * 0.8 + 1.8;
+                            let ridge_top = (sand_top.saturating_sub((hump.round() as usize).max(1))).max(hood_bot + 3);
+                            for row in ridge_top..sand_top {
+                                let ch = if row == ridge_top {
+                                    if col % 3 == 0 { '^' } else { '_' }
+                                } else if (row + col) % 2 == 0 {
+                                    '.'
+                                } else {
+                                    ':'
+                                };
+                                grid.write(col as i64, row as i64, ch, rock_far, 96.4);
+                            }
+                        }
+                    }
+
+                    if *caustic_rays {
+                        let rc = (*ray_count).max(1);
+                        let lamp_span = (lamp_r.saturating_sub(lamp_l) as f64).max(6.0);
+                        let span_r = sand_top.saturating_sub(hood_bot + 2).max(3);
+                        for k in 0..rc {
+                            let base_x = lamp_l as f64
+                                + ((k as f64 + 0.5) / rc as f64) * lamp_span
+                                + (t * 0.45 + k as f64 * 1.3).sin() * 1.4;
+                            for dr in (2..span_r).step_by(2) {
+                                let c = (base_x + dr as f64 * 0.28).round() as i64;
+                                if c <= left_col as i64 || c >= right_col as i64 {
+                                    continue;
+                                }
+                                let r = (hood_bot + dr) as i64;
+                                grid.write(c, r, if dr % 4 == 0 { '/' } else { ':' }, beam_col, 97.6);
+                            }
+                        }
+                    }
+
+                    for row in (sand_top + 1)..rows {
+                        let dy = (row - sand_top) as f64;
+                        let persp_expand = 1.0 + dy / ((sand_top as i64 - vp_row).max(2) as f64);
+                        let edge_l = (left_col as f64 + (left_col as f64 - vp_col) * (dy / vp_bot_span)).round() as i64;
+                        let edge_r = (right_col as f64 + (right_col as f64 - vp_col) * (dy / vp_bot_span)).round() as i64;
+                        let c_start = (edge_l + 1).max(0) as usize;
+                        let c_end = edge_r.min(cols as i64).max(0) as usize;
+                        let unit = ((span_w * 0.5 * persp_expand) / 3.0).max(6.0);
+                        for col in c_start..c_end {
+                            let u = (col as f64 - vp_col) / unit;
+                            let caustic = (col as f64 * 0.34 + row as f64 * 0.68 - t * 1.4).sin()
+                                + (col as f64 * 0.21 - row as f64 * 0.5 + t * 1.1).cos();
+                            if *caustic_bed && caustic > 1.25 {
+                                grid.write(col as i64, row as i64, if caustic > 1.55 { ':' } else { '\'' }, beam_col, 95.8);
+                            } else if (u - u.round()).abs() < 0.055 && row > sand_top + 1 {
+                                let dch = if (col as f64) < vp_col - 2.0 {
+                                    '/'
+                                } else if (col as f64) > vp_col + 2.0 {
+                                    '\\'
+                                } else {
+                                    '|'
+                                };
+                                grid.write(col as i64, row as i64, dch, dim_frame, 97.4);
+                            } else if hash_cell(col + 13, row * 3) > 0.89 && dy >= 2.0 {
+                                let pch = if hash_cell(col, row) > 0.96 { 'o' } else { '.' };
+                                grid.write(col as i64, row as i64, pch, sand_col, 96.8);
+                            } else if (col + row * 2) % 6 == 0 {
+                                let rch = if (col + row) % 4 == 0 { '~' } else { ',' };
+                                grid.write(col as i64, row as i64, rch, sand_col, 97.8);
+                            }
+                        }
+                    }
+
+                    if *glass_sheen {
+                        for k in 0..4 {
+                            grid.write((left_col + 3 + k) as i64, (hood_bot + 3 + k) as i64, '/', pal.celestial, 97.2);
+                            grid.write((right_col.saturating_sub(3 + k)) as i64, (hood_bot + 4 + k) as i64, '/', pal.celestial, 97.2);
+                        }
+                    }
+                }
+
+                BackgroundLayerSpec::Shoreline {
+                    foam_glyphs,
+                    caustic_bed,
+                    bank_slope_rows,
+                    ripples,
+                } => {
+                    let horizon_row = ((horizon_y * rows as f64).round() as usize).max(2);
+                    let wet_sand_col = lerp_rgb(pal.ground, pal.accent_far, 0.34);
+                    let foam_col = lerp_rgb(pal.celestial, pal.mono_ink, if pal.is_dark { 0.22 } else { 0.06 });
+                    let water_shallow = lerp_rgb(pal.sky_top, pal.accent_near, 0.28);
+                    let water_deep = lerp_rgb(pal.sky_top, pal.accent_far, 0.56);
+
+                    for col in 0..cols {
+                        let nx = col as f64 / (cols.saturating_sub(1)).max(1) as f64;
+                        let shore_z = self.space.shore_z_at(nx, t);
+                        let shore_row = (self.space.z_to_screen_y(shore_z, rows as f64).round() as usize)
+                            .clamp(horizon_row + 3, rows.saturating_sub(5));
+
+                        for row in horizon_row..shore_row {
+                            let is_wet = row + *bank_slope_rows >= shore_row;
+                            let sc = if is_wet { wet_sand_col } else { pal.ground };
+                            let h = hash_cell(col, row);
+                            if is_wet {
+                                if (col + row) % 3 == 0 || h > 0.72 {
+                                    grid.write(col as i64, row as i64, if h > 0.85 { ':' } else { ',' }, sc, 94.2);
+                                }
+                            } else if row == horizon_row {
+                                if col % 4 == 0 {
+                                    grid.write(col as i64, row as i64, '-', sc, 95.6);
+                                }
+                            } else if h > 0.91 {
+                                grid.write(col as i64, row as i64, if h > 0.965 { '*' } else { '\'' }, sc, 95.8);
+                            } else if h < 0.06 {
+                                grid.write(col as i64, row as i64, '.', sc, 96.4);
+                            }
+                        }
+
+                        let crest_ch = if (col + (t * 3.0).floor() as usize) % 3 == 0 {
+                            foam_glyphs[0]
+                        } else {
+                            foam_glyphs[1]
+                        };
+                        grid.write(col as i64, shore_row as i64, crest_ch, foam_col, 91.5);
+                        if shore_row + 1 < rows && (col + (t * 2.0).floor() as usize) % 2 == 0 {
+                            grid.write(col as i64, (shore_row + 1) as i64, '.', water_shallow, 93.2);
+                        }
+
+                        let water_span = (rows.saturating_sub(1).saturating_sub(shore_row)).max(2) as f64;
+                        for row in (shore_row + 1)..rows {
+                            let wt = (row - shore_row) as f64 / water_span;
+                            let wc = lerp_rgb(water_shallow, water_deep, wt);
+                            let caustic = (col as f64 * 0.28 + row as f64 * 0.65 - t * 1.5).sin()
+                                + (col as f64 * 0.19 - row as f64 * 0.45 + t * 1.1).cos();
+                            if row >= rows.saturating_sub(2) {
+                                if *caustic_bed && caustic > 1.2 {
+                                    grid.write(col as i64, row as i64, ':', pal.celestial_glow, 94.5);
+                                } else if hash_cell(col + 11, row) > 0.72 {
+                                    let pch = if hash_cell(col, row) > 0.93 { 'o' } else { '.' };
+                                    grid.write(col as i64, row as i64, pch, pal.ground, 95.2);
+                                } else {
+                                    grid.write(col as i64, row as i64, '~', pal.ground, 96.2);
+                                }
+                            } else if *ripples
+                                && (row - shore_row) % 3 == 1
+                                && (col + row + (t * 2.2).floor() as usize) % 5 == 0
+                            {
+                                grid.write(col as i64, row as i64, '~', wc, 96.0);
+                            } else if (!pal.is_dark || theme == "sunset")
+                                && (col + 120 - ((row as f64 * 0.35).round() as usize)) % 14 == 0
+                                && row % 2 == 0
+                            {
+                                grid.write(col as i64, row as i64, '/', pal.celestial_glow, 97.4);
+                            } else if (col + row * 3) % 7 == 0 {
+                                grid.write(col as i64, row as i64, '.', wc, 97.8);
+                            }
+                        }
+                    }
+                }
+
                 BackgroundLayerSpec::Seaweed { strands, color_slot } => {
                     let bot_row = ((rows as f64 * self.space.floor_bottom_y()).round() as usize).min(rows - 1);
                     let col_rgb = resolve_color_slot(&pal, color_slot);
                     for (i, st) in strands.iter().enumerate() {
                         let base_col = (st.x * cols as f64).round() as i64;
                         let h_rows = ((st.height * rows as f64).round() as usize).max(2);
+                        let strand_depth = if st.foreground {
+                            st.depth.unwrap_or(3.4)
+                        } else if let Some(zv) = st.z {
+                            depth_for_z(zv) + 2.8
+                        } else {
+                            st.depth.unwrap_or(91.0)
+                        };
                         for dr in 0..h_rows {
                             let row = bot_row as i64 - dr as i64;
                             if row < 1 {
@@ -1120,7 +1387,7 @@ impl SceneBackground for DataSceneBackground {
                             let sway = (dr as f64 * 0.52 - t * st.sway_freq + phase).sin();
                             let off = (sway * st.sway_amp * (dr as f64 / h_rows as f64)).round() as i64;
                             let ch = if sway >= 0.0 { st.glyphs[1] } else { st.glyphs[0] };
-                            grid.write(base_col + off, row, ch, col_rgb, 91.0);
+                            grid.write(base_col + off, row, ch, col_rgb, strand_depth);
                         }
                     }
                 }

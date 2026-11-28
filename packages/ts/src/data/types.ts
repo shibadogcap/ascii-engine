@@ -113,6 +113,8 @@ export interface QuadrupedRigSpec {
     boundCrouch?: number;
     boundLeadLag?: number;
     boundFlightDuty?: number;
+    boundStride?: number;
+    boundSpineFlex?: number;
   };
   legRadii: {
     frontUpper: readonly [number, number];
@@ -192,6 +194,7 @@ export interface HoverRigSpec {
   bankGain?: number;
   canPerch?: boolean;
   foldedWingTip?: Vec3Tuple;
+  glideBoost?: number;
   wing?: {
     rootOffset: Vec3Tuple;
     tipOffset: Vec3Tuple;
@@ -375,6 +378,36 @@ export type MarkingRuleSpec =
       mirrorZ?: boolean;
     };
 
+export interface AquaticModeSpec {
+  swimSpeed?: Vec2Tuple;
+  swimZoomiesSpeed?: number;
+  verticalSpeed?: number;
+  pitchGain?: number;
+  bankGain?: number;
+  swimPose?: PoseTargetSpec;
+  wingStrokeFreq?: number;
+  wingStrokeAmp?: number;
+  undulateFreq?: number;
+  undulateAmp?: number;
+  trailLegs?: boolean;
+  preferWater?: number;
+}
+
+export interface VariantPartOverride {
+  hidden?: boolean;
+  a?: Vec3Tuple;
+  b?: Vec3Tuple;
+  ra?: number;
+  rb?: number;
+  r?: number;
+  center?: Vec3Tuple;
+  radii?: Vec3Tuple;
+  radius?: number;
+  scale?: Vec3Tuple;
+  pivot?: Vec3Tuple;
+  k?: number;
+}
+
 export interface VariantSpec {
   label: LocalizedLabel;
   palettes: {
@@ -384,6 +417,11 @@ export interface VariantSpec {
     night?: Record<string, RgbTuple>;
     light?: Record<string, RgbTuple>;
   };
+  sizeScale?: number;
+  partOverrides?: Record<string, VariantPartOverride>;
+  extraParts?: SdfPartSpec[];
+  faceOverrides?: Partial<FaceMaterialsSpec>;
+  tailOverride?: Partial<TailSpec>;
 }
 
 export interface BehaviorSpec {
@@ -391,7 +429,12 @@ export interface BehaviorSpec {
   supported?: string[];
   cruiseSpeed?: Vec2Tuple;
   zoomiesSpeed?: number;
+  paceVariation?: number;
+  burstChance?: number;
   minTurnRadius?: number;
+  canPerch?: boolean;
+  perchChance?: number;
+  maxPerchLift?: number;
   ballReaction?: "fetch" | "bat" | "curious" | "flee" | "ignore";
   petGlyphs?: string[];
   voiceGlyph?: string;
@@ -456,6 +499,7 @@ export interface AnimalSpecV1 {
     biped?: BipedRigSpec;
     swim?: SwimRigSpec;
     hover?: HoverRigSpec;
+    aquatic?: AquaticModeSpec;
     poses?: Record<string, PoseTargetSpec>;
   };
   geometry: {
@@ -559,6 +603,9 @@ export type BackgroundLayerSpec =
         swayAmp?: number;
         phase?: number;
         glyphs?: readonly [string, string];
+        z?: number;
+        foreground?: boolean;
+        depth?: number;
       }>;
       colorSlot?: string;
     }
@@ -604,6 +651,23 @@ export type BackgroundLayerSpec =
       type: "precipitation";
     }
   | {
+      type: "tank_frame";
+      hoodHeightY?: number;
+      wallBottomY?: number;
+      rockSilhouette?: boolean;
+      causticRays?: boolean;
+      causticBed?: boolean;
+      rayCount?: number;
+      glassSheen?: boolean;
+    }
+  | {
+      type: "shoreline";
+      foamGlyphs?: readonly [string, string];
+      causticBed?: boolean;
+      bankSlopeRows?: number;
+      ripples?: boolean;
+    }
+  | {
       type: "ascii_props";
       items: Array<{
         x: number;
@@ -612,9 +676,29 @@ export type BackgroundLayerSpec =
         lines: string[];
         colorSlot?: string;
         depth?: number;
+        z?: number;
+        foreground?: boolean;
         themes?: ResolvedTheme[];
       }>;
     };
+
+export interface StagePerchSpec {
+  id: string;
+  x: number;
+  z: number;
+  y: number;
+  width?: number;
+  kinds?: Array<"bird" | "jump" | "any">;
+}
+
+export interface WaterZoneSpec {
+  mode: "all" | "front";
+  surfaceY: number;
+  shoreZ?: number;
+  shoreWaveAmp?: number;
+  shoreWaveFreq?: number;
+  depthRange?: Vec2Tuple;
+}
 
 export interface BackgroundSpecV1 {
   schemaVersion: 1;
@@ -627,6 +711,8 @@ export interface BackgroundSpecV1 {
     floorBottomY: number;
     perspPow: number;
     scaleRange?: Vec2Tuple;
+    water?: WaterZoneSpec;
+    perches?: StagePerchSpec[];
   };
   astronomy?: {
     enabled: boolean;

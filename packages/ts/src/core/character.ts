@@ -103,6 +103,9 @@ export interface CharacterActor {
   size: number;
   x: number;
   z: number;
+  readonly heading?: number;
+  readonly speed?: number;
+  readonly activePerchId?: string | null;
   isVisitor: boolean;
   ignoreOverlap?: boolean;
   social?: ActorSocialState;

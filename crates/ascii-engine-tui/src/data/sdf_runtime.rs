@@ -9,9 +9,80 @@ use crate::core::sdf::{
     Hit, SdfVolume, CAM_COS, CAM_SIN,
 };
 use crate::data::spec::{
-    AnimalSpecV1, BodyPointSpec, JointName, LocomotionKind, MarkingRuleKind, PartOp, PartShape,
-    PartSpace, PartWhen, SdfPartSpec, TailKind,
+    AnimalSpecV1, BodyPointSpec, EyesSpec, FaceMaterialsSpec, JointName, LocomotionKind,
+    MarkingRuleKind, PartOp, PartShape, PartSpace, PartWhen, SdfPartSpec, TailKind, TailSpec,
 };
+
+pub fn resolve_variant_geometry(
+    spec: &AnimalSpecV1,
+    variant_id: &str,
+) -> (Vec<SdfPartSpec>, TailSpec, FaceMaterialsSpec) {
+    let var = spec.variants.get(variant_id);
+    let mut parts = Vec::with_capacity(spec.parts.len() + var.map_or(0, |v| v.extra_parts.len()));
+    let part_ov = var.map(|v| &v.part_overrides);
+    for p in &spec.parts {
+        if let Some(ov) = part_ov.and_then(|m| m.get(&p.id)) {
+            if ov.hidden {
+                continue;
+            }
+            let mut np = p.clone();
+            if let Some(v) = &ov.a { np.a = Some(v.clone()); }
+            if let Some(v) = &ov.b { np.b = Some(v.clone()); }
+            if let Some(v) = ov.ra { np.ra = Some(v); }
+            if let Some(v) = ov.rb { np.rb = Some(v); }
+            if let Some(v) = ov.r { np.r = Some(v); }
+            if let Some(v) = &ov.center { np.center = Some(v.clone()); }
+            if let Some(v) = ov.radii { np.radii = Some(v); }
+            if let Some(v) = ov.radius { np.radius = Some(v); }
+            if let Some(v) = ov.scale { np.scale = Some(v); }
+            if let Some(v) = ov.pivot { np.pivot = Some(v); }
+            if let Some(v) = ov.k { np.k = v; }
+            parts.push(np);
+        } else {
+            parts.push(p.clone());
+        }
+    }
+    if let Some(v) = var {
+        for ep in &v.extra_parts {
+            parts.push(ep.clone());
+        }
+    }
+
+    let mut tail = spec.tail.clone();
+    if let Some(to) = var.and_then(|v| v.tail_override.as_ref()) {
+        if let Some(v) = to.kind { tail.kind = v; }
+        if let Some(v) = to.segments { tail.segments = v; }
+        if let Some(v) = to.radius_start { tail.radius_start = v; }
+        if let Some(v) = to.radius_end { tail.radius_end = v; }
+        if let Some(v) = to.blend_k { tail.blend_k = v; }
+        if let Some(v) = to.base_pitch { tail.base_pitch = v; }
+        if let Some(v) = to.base_lift { tail.base_lift = v; }
+        if let Some(v) = to.nap_curl { tail.nap_curl = v; }
+        if let Some(v) = to.length { tail.length = Some(v); }
+        if let Some(v) = to.sway_amp { tail.sway_amp = v; }
+    }
+
+    let mut face = spec.face.clone();
+    if let Some(fv) = var.and_then(|v| v.face_overrides.as_ref()) {
+        if let Some(n) = &fv.nose { face.nose = Some(n.clone()); }
+        if let Some(ev) = &fv.eyes {
+            let prev = face.eyes.clone();
+            face.eyes = Some(EyesSpec {
+                material: ev.material.clone(),
+                center: ev.center,
+                radii: ev.radii,
+                iris: ev.iris.clone().or_else(|| prev.as_ref().and_then(|p| p.iris.clone())),
+                happy_arch: ev.happy_arch.clone().or_else(|| prev.as_ref().and_then(|p| p.happy_arch.clone())),
+                closed_line: ev.closed_line.clone().or_else(|| prev.as_ref().and_then(|p| p.closed_line.clone())),
+            });
+        }
+        if let Some(m) = &fv.mouth { face.mouth = Some(m.clone()); }
+        if let Some(b) = &fv.brow { face.brow = Some(b.clone()); }
+        if let Some(ei) = &fv.ear_inner { face.ear_inner = Some(ei.clone()); }
+    }
+
+    (parts, tail, face)
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct BipedLegPose {
@@ -289,6 +360,9 @@ fn build_theme_slot_colors(
 pub struct DataAnimalSdfVolume {
     spec: Arc<AnimalSpecV1>,
     pose: DataAnimalPose,
+    parts: Vec<SdfPartSpec>,
+    tail_spec: TailSpec,
+    face_spec: FaceMaterialsSpec,
     variant_id: String,
     collar: bool,
     cos_yaw: f64,
@@ -340,6 +414,7 @@ impl DataAnimalSdfVolume {
         variant_id: &str,
         collar: bool,
     ) -> Self {
+        let (parts, tail_spec, face_spec) = resolve_variant_geometry(&spec, variant_id);
         let cos_yaw = pose.heading.cos();
         let sin_yaw = pose.heading.sin();
         let cos_head_pitch = (-pose.head_pitch).cos();
@@ -360,7 +435,7 @@ impl DataAnimalSdfVolume {
         let mut head_part_indices = Vec::new();
         let mut ear_part_indices = Vec::new();
 
-        for (i, part) in spec.parts.iter().enumerate() {
+        for (i, part) in parts.iter().enumerate() {
             if !part_active(part, &pose) {
                 continue;
             }
@@ -387,8 +462,8 @@ impl DataAnimalSdfVolume {
             }
         }
 
-        let tail_spec = &spec.tail;
-        let tail_segments = tail_spec.segments.clamp(1, 16);
+        let tail_spec_ref = &tail_spec;
+        let tail_segments = tail_spec_ref.segments.clamp(1, 16);
         let mut tail_pts = vec![[0.0; 4]; tail_segments + 1];
         let mut tail_cx = pose.tail_base.x;
         let mut tail_cy = pose.tail_base.y;
@@ -633,6 +708,9 @@ impl DataAnimalSdfVolume {
         Self {
             spec: Arc::clone(&spec),
             pose,
+            parts,
+            tail_spec,
+            face_spec,
             variant_id: variant_id.to_string(),
             collar,
             cos_yaw,
@@ -729,7 +807,7 @@ impl SdfVolume for DataAnimalSdfVolume {
         let mut d = 1e6_f64;
 
         for bp in &self.body_parts {
-            let part = &self.spec.parts[bp.part_idx];
+            let part = &self.parts[bp.part_idx];
             let eval_p = v3(p.x, p.y, if part.mirror_z { p.z.abs() } else { p.z });
             let dp = match part.shape {
                 PartShape::RoundCone | PartShape::Capsule => {
@@ -770,7 +848,7 @@ impl SdfVolume for DataAnimalSdfVolume {
 
             let mut d_head = 1e6_f64;
             for &idx in &self.head_part_indices {
-                let hp = &self.spec.parts[idx];
+                let hp = &self.parts[idx];
                 let dp = eval_head_or_ear_primitive(
                     hp,
                     hx,
@@ -781,7 +859,7 @@ impl SdfVolume for DataAnimalSdfVolume {
                 d_head = combine_op(d_head, dp, hp);
             }
             for &idx in &self.ear_part_indices {
-                let ep = &self.spec.parts[idx];
+                let ep = &self.parts[idx];
                 let piv = ep.pivot.unwrap_or([0.0, 0.1, 0.1]);
                 let ex0 = hx - piv[0];
                 let ey0 = hy - piv[1];
@@ -816,7 +894,7 @@ impl SdfVolume for DataAnimalSdfVolume {
             }
         }
 
-        let tail = &self.spec.tail;
+        let tail = &self.tail_spec;
         match tail.kind {
             TailKind::Curled => {
                 let tx0 = p.x - self.tail_cx;
@@ -985,7 +1063,7 @@ impl SdfVolume for DataAnimalSdfVolume {
             az = hz.abs();
             let h_sym = v3(hx, hy, az);
             let h_pt = v3(hx, hy, hz);
-            let face = &self.spec.face;
+            let face = &self.face_spec;
 
             if let Some(nose) = &face.nose {
                 let c = nose.center;
@@ -996,7 +1074,7 @@ impl SdfVolume for DataAnimalSdfVolume {
             }
             if pose.tongue_amount > 0.1 {
                 for &idx in &self.head_part_indices {
-                    let hp = &self.spec.parts[idx];
+                    let hp = &self.parts[idx];
                     if hp.when != PartWhen::Tongue {
                         continue;
                     }
@@ -1140,7 +1218,7 @@ impl SdfVolume for DataAnimalSdfVolume {
                 MarkingRuleKind::TailOuter { min_base_dist, outer_radius_scale } => {
                     if p.x < pose.hip.x + 0.04
                         && p.y > pose.hip.y + 0.06
-                        && self.spec.tail.kind == TailKind::Curled
+                        && self.tail_spec.kind == TailKind::Curled
                     {
                         let mut d_surf = 1e6_f64;
                         for k in 0..self.tail_segments {

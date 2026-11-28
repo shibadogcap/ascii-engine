@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::core::json::JsonValue;
 use crate::core::math::Rgb;
+use crate::core::scene::{PerchKind, StagePerch, WaterMode, WaterZone};
 
 pub const MAX_SPEC_DEPTH: usize = 32;
 
@@ -347,6 +348,8 @@ pub struct QuadGaitSpec {
     pub bound_crouch: Option<f64>,
     pub bound_lead_lag: Option<f64>,
     pub bound_flight_duty: Option<f64>,
+    pub bound_stride: Option<f64>,
+    pub bound_spine_flex: Option<f64>,
 }
 
 impl Default for QuadGaitSpec {
@@ -373,6 +376,8 @@ impl Default for QuadGaitSpec {
             bound_crouch: None,
             bound_lead_lag: None,
             bound_flight_duty: None,
+            bound_stride: None,
+            bound_spine_flex: None,
         }
     }
 }
@@ -490,8 +495,25 @@ pub struct HoverRigSpec {
     pub bank_gain: f64,
     pub can_perch: bool,
     pub folded_wing_tip: Option<[f64; 3]>,
+    pub glide_boost: f64,
     pub wing: Option<WingSpec>,
     pub perch_legs: Option<PerchLegsSpec>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AquaticModeSpec {
+    pub swim_speed: [f64; 2],
+    pub swim_zoomies_speed: f64,
+    pub vertical_speed: f64,
+    pub pitch_gain: f64,
+    pub bank_gain: f64,
+    pub swim_pose: Option<PoseTargetSpec>,
+    pub wing_stroke_freq: f64,
+    pub wing_stroke_amp: f64,
+    pub undulate_freq: f64,
+    pub undulate_amp: f64,
+    pub trail_legs: bool,
+    pub prefer_water: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -531,6 +553,7 @@ pub struct RigSpec {
     pub biped: Option<BipedRigSpec>,
     pub swim: Option<SwimRigSpec>,
     pub hover: Option<HoverRigSpec>,
+    pub aquatic: Option<AquaticModeSpec>,
     pub poses: HashMap<String, PoseTargetSpec>,
 }
 
@@ -741,11 +764,46 @@ pub struct MarkingRuleSpec {
     pub kind: MarkingRuleKind,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct VariantPartOverride {
+    pub hidden: bool,
+    pub a: Option<BodyPointSpec>,
+    pub b: Option<BodyPointSpec>,
+    pub ra: Option<f64>,
+    pub rb: Option<f64>,
+    pub r: Option<f64>,
+    pub center: Option<BodyPointSpec>,
+    pub radii: Option<[f64; 3]>,
+    pub radius: Option<f64>,
+    pub scale: Option<[f64; 3]>,
+    pub pivot: Option<[f64; 3]>,
+    pub k: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TailOverrideSpec {
+    pub kind: Option<TailKind>,
+    pub segments: Option<usize>,
+    pub radius_start: Option<f64>,
+    pub radius_end: Option<f64>,
+    pub blend_k: Option<f64>,
+    pub base_pitch: Option<f64>,
+    pub base_lift: Option<f64>,
+    pub nap_curl: Option<f64>,
+    pub length: Option<f64>,
+    pub sway_amp: Option<f64>,
+}
+
 #[derive(Clone, Debug)]
 pub struct VariantSpec {
     pub label_en: String,
     pub label_ja: Option<String>,
     pub palettes: HashMap<String, HashMap<String, Rgb>>,
+    pub size_scale: f64,
+    pub part_overrides: HashMap<String, VariantPartOverride>,
+    pub extra_parts: Vec<SdfPartSpec>,
+    pub face_overrides: Option<FaceMaterialsSpec>,
+    pub tail_override: Option<TailOverrideSpec>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -764,7 +822,12 @@ pub struct BehaviorSpec {
     pub cruise_min: f64,
     pub cruise_max: f64,
     pub zoomies_speed: f64,
+    pub pace_variation: f64,
+    pub burst_chance: f64,
     pub min_turn_radius: f64,
+    pub can_perch: bool,
+    pub perch_chance: f64,
+    pub max_perch_lift: f64,
     pub ball_reaction: BallReaction,
     pub pet_glyphs: Vec<char>,
     pub voice_glyph: char,
@@ -786,7 +849,12 @@ impl Default for BehaviorSpec {
             cruise_min: 0.55,
             cruise_max: 0.83,
             zoomies_speed: 1.7,
+            pace_variation: 0.22,
+            burst_chance: 0.14,
             min_turn_radius: 0.82,
+            can_perch: false,
+            perch_chance: 0.35,
+            max_perch_lift: 0.14,
             ball_reaction: BallReaction::Curious,
             pet_glyphs: vec!['*'],
             voice_glyph: '!',
@@ -996,6 +1064,7 @@ fn parse_rig_spec(rig_opt: Option<&JsonValue>, errors: &mut Vec<String>) -> RigS
             biped: None,
             swim: None,
             hover: None,
+            aquatic: None,
             poses: HashMap::new(),
         };
     };
@@ -1164,6 +1233,20 @@ fn parse_rig_spec(rig_opt: Option<&JsonValue>, errors: &mut Vec<String>) -> RigS
                     errors.push("animal.rig.quadruped.gait.boundFlightDuty: expected number in [0.25, 0.85]".to_string());
                 } else {
                     gait.bound_flight_duty = Some(v);
+                }
+            }
+            if let Some(v) = g.get_f64("boundStride") {
+                if !(0.5..=2.2).contains(&v) {
+                    errors.push("animal.rig.quadruped.gait.boundStride: expected number in [0.5, 2.2]".to_string());
+                } else {
+                    gait.bound_stride = Some(v);
+                }
+            }
+            if let Some(v) = g.get_f64("boundSpineFlex") {
+                if !(0.0..=0.4).contains(&v) {
+                    errors.push("animal.rig.quadruped.gait.boundSpineFlex: expected number in [0.0, 0.4]".to_string());
+                } else {
+                    gait.bound_spine_flex = Some(v);
                 }
             }
         }
@@ -1351,8 +1434,44 @@ fn parse_rig_spec(rig_opt: Option<&JsonValue>, errors: &mut Vec<String>) -> RigS
             bank_gain: hv.get_f64("bankGain").unwrap_or(0.24).clamp(0.0, 2.0),
             can_perch: hv.get_bool("canPerch").unwrap_or(true),
             folded_wing_tip,
+            glide_boost: hv.get_f64("glideBoost").unwrap_or(1.28).clamp(0.5, 3.0),
             wing,
             perch_legs,
+        }
+    });
+
+    let parse_pose_target = |pv: &JsonValue, prefix: &str, errs: &mut Vec<String>| -> PoseTargetSpec {
+        PoseTargetSpec {
+            hip: pv.get("hip").and_then(|v| parse_vec2(v, &format!("{prefix}.hip"), -2.0, 2.0, errs)),
+            chest: pv.get("chest").and_then(|v| parse_vec2(v, &format!("{prefix}.chest"), -2.0, 2.0, errs)),
+            head: pv.get("head").and_then(|v| parse_vec2(v, &format!("{prefix}.head"), -2.0, 3.0, errs)),
+            head_pitch: pv.get_f64("headPitch"),
+            bob_freq: pv.get_f64("bobFreq"),
+            bob_amp: pv.get_f64("bobAmp").unwrap_or(0.01),
+        }
+    };
+
+    let aquatic = rig.get("aquatic").map(|aq| {
+        let swim_speed = aq
+            .get("swimSpeed")
+            .and_then(|v| parse_vec2(v, "animal.rig.aquatic.swimSpeed", 0.1, 6.0, errors))
+            .unwrap_or([1.2, 1.75]);
+        let swim_pose = aq
+            .get("swimPose")
+            .map(|pv| parse_pose_target(pv, "animal.rig.aquatic.swimPose", errors));
+        AquaticModeSpec {
+            swim_speed: [swim_speed[0].min(swim_speed[1]), swim_speed[0].max(swim_speed[1])],
+            swim_zoomies_speed: aq.get_f64("swimZoomiesSpeed").unwrap_or(2.35).clamp(0.1, 8.0),
+            vertical_speed: aq.get_f64("verticalSpeed").unwrap_or(0.26).clamp(0.01, 2.0),
+            pitch_gain: aq.get_f64("pitchGain").unwrap_or(1.6).clamp(0.0, 6.0),
+            bank_gain: aq.get_f64("bankGain").unwrap_or(0.22).clamp(0.0, 2.0),
+            swim_pose,
+            wing_stroke_freq: aq.get_f64("wingStrokeFreq").unwrap_or(6.4).clamp(0.5, 24.0),
+            wing_stroke_amp: aq.get_f64("wingStrokeAmp").unwrap_or(0.3).clamp(0.0, 1.0),
+            undulate_freq: aq.get_f64("undulateFreq").unwrap_or(4.4).clamp(0.5, 24.0),
+            undulate_amp: aq.get_f64("undulateAmp").unwrap_or(0.038).clamp(0.0, 0.4),
+            trail_legs: aq.get_bool("trailLegs").unwrap_or(true),
+            prefer_water: aq.get_f64("preferWater").unwrap_or(0.5).clamp(0.0, 1.0),
         }
     });
 
@@ -1361,14 +1480,7 @@ fn parse_rig_spec(rig_opt: Option<&JsonValue>, errors: &mut Vec<String>) -> RigS
         for (name, pv) in p_entries {
             poses.insert(
                 name.clone(),
-                PoseTargetSpec {
-                    hip: pv.get("hip").and_then(|v| parse_vec2(v, &format!("poses.{name}.hip"), -2.0, 2.0, errors)),
-                    chest: pv.get("chest").and_then(|v| parse_vec2(v, &format!("poses.{name}.chest"), -2.0, 2.0, errors)),
-                    head: pv.get("head").and_then(|v| parse_vec2(v, &format!("poses.{name}.head"), -2.0, 3.0, errors)),
-                    head_pitch: pv.get_f64("headPitch"),
-                    bob_freq: pv.get_f64("bobFreq"),
-                    bob_amp: pv.get_f64("bobAmp").unwrap_or(0.01),
-                },
+                parse_pose_target(pv, &format!("poses.{name}"), errors),
             );
         }
     }
@@ -1380,8 +1492,101 @@ fn parse_rig_spec(rig_opt: Option<&JsonValue>, errors: &mut Vec<String>) -> RigS
         biped,
         swim,
         hover,
+        aquatic,
         poses,
     }
+}
+
+fn parse_single_part(
+    pv: &JsonValue,
+    path: &str,
+    errors: &mut Vec<String>,
+) -> Option<SdfPartSpec> {
+    if pv.as_object().is_none() {
+        errors.push(format!("{path}: expected object"));
+        return None;
+    }
+    let space = match pv.get_str("space") {
+        Some("body") => PartSpace::Body,
+        Some("head") => PartSpace::Head,
+        Some("ear") => PartSpace::Ear,
+        _ => {
+            errors.push(format!("{path}.space: invalid"));
+            PartSpace::Body
+        }
+    };
+    let shape = match pv.get_str("shape") {
+        Some("round_cone") => PartShape::RoundCone,
+        Some("capsule") => PartShape::Capsule,
+        Some("ellipsoid") => PartShape::Ellipsoid,
+        Some("sphere") => PartShape::Sphere,
+        _ => {
+            errors.push(format!("{path}.shape: invalid"));
+            PartShape::Ellipsoid
+        }
+    };
+    let op = match pv.get_str("op") {
+        Some("smin") => PartOp::Smin,
+        Some("union") => PartOp::Union,
+        _ => {
+            errors.push(format!("{path}.op: invalid"));
+            PartOp::Union
+        }
+    };
+    let when = match pv.get_str("when") {
+        Some("tongue") => PartWhen::Tongue,
+        Some("not_nap") => PartWhen::NotNap,
+        _ => PartWhen::Always,
+    };
+    let carve = pv.get("carve").map(|cv| {
+        let is_sphere = cv.get_str("shape") == Some("sphere");
+        let center = cv
+            .get("center")
+            .and_then(|v| parse_vec3(v, &format!("{path}.carve.center"), -2.0, 2.0, errors))
+            .unwrap_or([0.0, 0.0, 0.0]);
+        let radii = cv
+            .get("radii")
+            .and_then(|v| parse_vec3(v, &format!("{path}.carve.radii"), 0.001, 2.0, errors))
+            .unwrap_or([0.03, 0.06, 0.03]);
+        let radius = cv.get_f64("radius").unwrap_or(0.03);
+        SdfCarveSpec {
+            is_sphere,
+            center,
+            radii,
+            radius,
+        }
+    });
+    Some(SdfPartSpec {
+        id: pv.get_str("id").unwrap_or("part").to_string(),
+        space,
+        shape,
+        op,
+        k: pv.get_f64("k").unwrap_or(0.05),
+        mirror_z: pv.get_bool("mirrorZ").unwrap_or(false),
+        when,
+        a: pv.get("a").and_then(|v| parse_body_point(v, &format!("{path}.a"), errors)),
+        b: pv.get("b").and_then(|v| parse_body_point(v, &format!("{path}.b"), errors)),
+        dynamic_b: pv
+            .get("dynamicB")
+            .and_then(|v| parse_vec3(v, &format!("{path}.dynamicB"), -2.0, 2.0, errors)),
+        ra: pv.get_f64("ra"),
+        rb: pv.get_f64("rb"),
+        r: pv.get_f64("r"),
+        center: pv
+            .get("center")
+            .and_then(|v| parse_body_point(v, &format!("{path}.center"), errors)),
+        radii: pv
+            .get("radii")
+            .and_then(|v| parse_vec3(v, &format!("{path}.radii"), 0.001, 2.0, errors)),
+        radius: pv.get_f64("radius"),
+        scale: pv
+            .get("scale")
+            .and_then(|v| parse_vec3(v, &format!("{path}.scale"), 0.1, 5.0, errors)),
+        pivot: pv
+            .get("pivot")
+            .and_then(|v| parse_vec3(v, &format!("{path}.pivot"), -2.0, 2.0, errors)),
+        carve,
+    })
 }
 
 fn parse_parts(parts_opt: Option<&JsonValue>, errors: &mut Vec<String>) -> Vec<SdfPartSpec> {
@@ -1394,92 +1599,9 @@ fn parse_parts(parts_opt: Option<&JsonValue>, errors: &mut Vec<String>) -> Vec<S
     }
     let mut out = Vec::with_capacity(arr.len());
     for (i, pv) in arr.iter().enumerate() {
-        let path = format!("animal.geometry.parts[{i}]");
-        if pv.as_object().is_none() {
-            errors.push(format!("{path}: expected object"));
-            continue;
+        if let Some(p) = parse_single_part(pv, &format!("animal.geometry.parts[{i}]"), errors) {
+            out.push(p);
         }
-        let space = match pv.get_str("space") {
-            Some("body") => PartSpace::Body,
-            Some("head") => PartSpace::Head,
-            Some("ear") => PartSpace::Ear,
-            _ => {
-                errors.push(format!("{path}.space: invalid"));
-                PartSpace::Body
-            }
-        };
-        let shape = match pv.get_str("shape") {
-            Some("round_cone") => PartShape::RoundCone,
-            Some("capsule") => PartShape::Capsule,
-            Some("ellipsoid") => PartShape::Ellipsoid,
-            Some("sphere") => PartShape::Sphere,
-            _ => {
-                errors.push(format!("{path}.shape: invalid"));
-                PartShape::Ellipsoid
-            }
-        };
-        let op = match pv.get_str("op") {
-            Some("smin") => PartOp::Smin,
-            Some("union") => PartOp::Union,
-            _ => {
-                errors.push(format!("{path}.op: invalid"));
-                PartOp::Union
-            }
-        };
-        let when = match pv.get_str("when") {
-            Some("tongue") => PartWhen::Tongue,
-            Some("not_nap") => PartWhen::NotNap,
-            _ => PartWhen::Always,
-        };
-        let carve = pv.get("carve").map(|cv| {
-            let is_sphere = cv.get_str("shape") == Some("sphere");
-            let center = cv
-                .get("center")
-                .and_then(|v| parse_vec3(v, &format!("{path}.carve.center"), -2.0, 2.0, errors))
-                .unwrap_or([0.0, 0.0, 0.0]);
-            let radii = cv
-                .get("radii")
-                .and_then(|v| parse_vec3(v, &format!("{path}.carve.radii"), 0.001, 2.0, errors))
-                .unwrap_or([0.03, 0.06, 0.03]);
-            let radius = cv.get_f64("radius").unwrap_or(0.03);
-            SdfCarveSpec {
-                is_sphere,
-                center,
-                radii,
-                radius,
-            }
-        });
-        out.push(SdfPartSpec {
-            id: pv.get_str("id").unwrap_or("part").to_string(),
-            space,
-            shape,
-            op,
-            k: pv.get_f64("k").unwrap_or(0.05),
-            mirror_z: pv.get_bool("mirrorZ").unwrap_or(false),
-            when,
-            a: pv.get("a").and_then(|v| parse_body_point(v, &format!("{path}.a"), errors)),
-            b: pv.get("b").and_then(|v| parse_body_point(v, &format!("{path}.b"), errors)),
-            dynamic_b: pv
-                .get("dynamicB")
-                .and_then(|v| parse_vec3(v, &format!("{path}.dynamicB"), -2.0, 2.0, errors)),
-            ra: pv.get_f64("ra"),
-            rb: pv.get_f64("rb"),
-            r: pv.get_f64("r"),
-            center: pv
-                .get("center")
-                .and_then(|v| parse_body_point(v, &format!("{path}.center"), errors)),
-            radii: pv
-                .get("radii")
-                .and_then(|v| parse_vec3(v, &format!("{path}.radii"), 0.001, 2.0, errors)),
-            radius: pv.get_f64("radius"),
-            scale: pv
-                .get("scale")
-                .and_then(|v| parse_vec3(v, &format!("{path}.scale"), 0.1, 5.0, errors)),
-            pivot: pv
-                .get("pivot")
-                .and_then(|v| parse_vec3(v, &format!("{path}.pivot"), -2.0, 2.0, errors)),
-            carve,
-        });
     }
     out
 }
@@ -1564,110 +1686,7 @@ fn parse_materials(
     }
 
     if let Some(fv) = mat.get("face") {
-        if let Some(nv) = fv.get("nose") {
-            if let (Some(c), Some(r)) = (
-                nv.get("center").and_then(|v| parse_vec3(v, "face.nose.center", -2.0, 2.0, errors)),
-                nv.get("radii").and_then(|v| parse_vec3(v, "face.nose.radii", 0.001, 1.0, errors)),
-            ) {
-                face.nose = Some(NoseSpec {
-                    material: nv.get_str("material").unwrap_or("ink").to_string(),
-                    center: c,
-                    radii: r,
-                });
-            }
-        }
-        if let Some(ev) = fv.get("eyes") {
-            if let (Some(c), Some(r)) = (
-                ev.get("center").and_then(|v| parse_vec3(v, "face.eyes.center", -2.0, 2.0, errors)),
-                ev.get("radii").and_then(|v| parse_vec3(v, "face.eyes.radii", 0.001, 1.0, errors)),
-            ) {
-                let iris = ev.get("iris").and_then(|iv| {
-                    Some(IrisSpec {
-                        material: iv.get_str("material").unwrap_or("ink").to_string(),
-                        center: iv.get("center").and_then(|v| parse_vec3(v, "face.eyes.iris.center", -2.0, 2.0, errors))?,
-                        radii: iv.get("radii").and_then(|v| parse_vec3(v, "face.eyes.iris.radii", 0.001, 1.0, errors))?,
-                    })
-                });
-                let happy_arch = ev.get("happyArch").map(|ha| HappyArchSpec {
-                    x: ha.get_f64("x").unwrap_or(0.1),
-                    y: ha.get_f64("y").unwrap_or(0.02),
-                    curve: ha.get_f64("curve").unwrap_or(9.0),
-                    half_w: ha.get_f64("halfW").unwrap_or(0.04),
-                    thick: ha.get_f64("thick").unwrap_or(0.015),
-                    min_z: ha.get_f64("minZ").unwrap_or(0.04),
-                    material: ha.get_str("material").map(|s| s.to_string()),
-                });
-                let closed_line = ev.get("closedLine").map(|cl| ClosedLineSpec {
-                    x: cl.get_f64("x").unwrap_or(0.1),
-                    y: cl.get_f64("y").unwrap_or(0.015),
-                    half_w: cl.get_f64("halfW").unwrap_or(0.04),
-                    thick: cl.get_f64("thick").unwrap_or(0.014),
-                    min_z: cl.get_f64("minZ").unwrap_or(0.04),
-                    material: cl.get_str("material").map(|s| s.to_string()),
-                });
-                face.eyes = Some(EyesSpec {
-                    material: ev.get_str("material").unwrap_or("ink").to_string(),
-                    center: c,
-                    radii: r,
-                    iris,
-                    happy_arch,
-                    closed_line,
-                });
-            }
-        }
-        if let Some(mv) = fv.get("mouth") {
-            let x_range = mv
-                .get("xRange")
-                .and_then(|v| parse_vec2(v, "face.mouth.xRange", -2.0, 2.0, errors))
-                .unwrap_or([0.1, 0.22]);
-            let z_range = mv
-                .get("zRange")
-                .and_then(|v| parse_vec2(v, "face.mouth.zRange", -2.0, 2.0, errors))
-                .unwrap_or([0.02, 1.0]);
-            face.mouth = Some(MouthSpec {
-                material: mv.get_str("material").map(|s| s.to_string()),
-                x_range,
-                y_base: mv.get_f64("yBase").unwrap_or(0.06),
-                slope: mv.get_f64("slope").unwrap_or(0.0),
-                x_ref: mv.get_f64("xRef").unwrap_or(0.0),
-                thick: mv.get_f64("thick").unwrap_or(0.012),
-                z_range,
-            });
-        }
-        if let Some(bv) = fv.get("brow") {
-            if let Some(c) = bv.get("center").and_then(|v| parse_vec3(v, "face.brow.center", -2.0, 2.0, errors)) {
-                let mut overrides = HashMap::new();
-                if let Some(ov_entries) = bv.get("radiusOverrides").and_then(|v| v.as_object()) {
-                    for (k, v) in ov_entries {
-                        if let Some(n) = v.as_f64() {
-                            overrides.insert(k.clone(), n);
-                        }
-                    }
-                }
-                face.brow = Some(BrowSpec {
-                    material: bv.get_str("material").unwrap_or("brow").to_string(),
-                    center: c,
-                    radius: bv.get_f64("radius").unwrap_or(0.024),
-                    radius_overrides: overrides,
-                    y_scale: bv.get_f64("yScale").unwrap_or(0.72),
-                });
-            }
-        }
-        if let Some(eiv) = fv.get("earInner") {
-            if let Some(piv) = eiv.get("pivot").and_then(|v| parse_vec3(v, "face.earInner.pivot", -2.0, 2.0, errors)) {
-                let y_range = eiv
-                    .get("yRange")
-                    .and_then(|v| parse_vec2(v, "face.earInner.yRange", -2.0, 2.0, errors))
-                    .unwrap_or([0.01, 0.13]);
-                face.ear_inner = Some(EarInnerSpec {
-                    material: eiv.get_str("material").unwrap_or("earInner").to_string(),
-                    pivot: piv,
-                    y_range,
-                    min_x: eiv.get_f64("minX").unwrap_or(0.0),
-                    max_abs_z: eiv.get_f64("maxAbsZ").unwrap_or(0.045),
-                });
-            }
-        }
+        face = parse_face_spec(fv, errors);
     }
 
     if let Some(m_arr) = mat.get("markings").and_then(|v| v.as_array()) {
@@ -1785,6 +1804,115 @@ fn parse_materials(
     (slots, face, markings)
 }
 
+fn parse_face_spec(fv: &JsonValue, errors: &mut Vec<String>) -> FaceMaterialsSpec {
+    let mut face = FaceMaterialsSpec::default();
+    if let Some(nv) = fv.get("nose") {
+        if let (Some(c), Some(r)) = (
+            nv.get("center").and_then(|v| parse_vec3(v, "face.nose.center", -2.0, 2.0, errors)),
+            nv.get("radii").and_then(|v| parse_vec3(v, "face.nose.radii", 0.001, 1.0, errors)),
+        ) {
+            face.nose = Some(NoseSpec {
+                material: nv.get_str("material").unwrap_or("ink").to_string(),
+                center: c,
+                radii: r,
+            });
+        }
+    }
+    if let Some(ev) = fv.get("eyes") {
+        if let (Some(c), Some(r)) = (
+            ev.get("center").and_then(|v| parse_vec3(v, "face.eyes.center", -2.0, 2.0, errors)),
+            ev.get("radii").and_then(|v| parse_vec3(v, "face.eyes.radii", 0.001, 1.0, errors)),
+        ) {
+            let iris = ev.get("iris").and_then(|iv| {
+                Some(IrisSpec {
+                    material: iv.get_str("material").unwrap_or("ink").to_string(),
+                    center: iv.get("center").and_then(|v| parse_vec3(v, "face.eyes.iris.center", -2.0, 2.0, errors))?,
+                    radii: iv.get("radii").and_then(|v| parse_vec3(v, "face.eyes.iris.radii", 0.001, 1.0, errors))?,
+                })
+            });
+            let happy_arch = ev.get("happyArch").map(|ha| HappyArchSpec {
+                x: ha.get_f64("x").unwrap_or(0.1),
+                y: ha.get_f64("y").unwrap_or(0.02),
+                curve: ha.get_f64("curve").unwrap_or(9.0),
+                half_w: ha.get_f64("halfW").unwrap_or(0.04),
+                thick: ha.get_f64("thick").unwrap_or(0.015),
+                min_z: ha.get_f64("minZ").unwrap_or(0.04),
+                material: ha.get_str("material").map(|s| s.to_string()),
+            });
+            let closed_line = ev.get("closedLine").map(|cl| ClosedLineSpec {
+                x: cl.get_f64("x").unwrap_or(0.1),
+                y: cl.get_f64("y").unwrap_or(0.015),
+                half_w: cl.get_f64("halfW").unwrap_or(0.04),
+                thick: cl.get_f64("thick").unwrap_or(0.014),
+                min_z: cl.get_f64("minZ").unwrap_or(0.04),
+                material: cl.get_str("material").map(|s| s.to_string()),
+            });
+            face.eyes = Some(EyesSpec {
+                material: ev.get_str("material").unwrap_or("ink").to_string(),
+                center: c,
+                radii: r,
+                iris,
+                happy_arch,
+                closed_line,
+            });
+        }
+    }
+    if let Some(mv) = fv.get("mouth") {
+        let x_range = mv
+            .get("xRange")
+            .and_then(|v| parse_vec2(v, "face.mouth.xRange", -2.0, 2.0, errors))
+            .unwrap_or([0.1, 0.22]);
+        let z_range = mv
+            .get("zRange")
+            .and_then(|v| parse_vec2(v, "face.mouth.zRange", -2.0, 2.0, errors))
+            .unwrap_or([0.02, 1.0]);
+        face.mouth = Some(MouthSpec {
+            material: mv.get_str("material").map(|s| s.to_string()),
+            x_range,
+            y_base: mv.get_f64("yBase").unwrap_or(0.06),
+            slope: mv.get_f64("slope").unwrap_or(0.0),
+            x_ref: mv.get_f64("xRef").unwrap_or(0.0),
+            thick: mv.get_f64("thick").unwrap_or(0.012),
+            z_range,
+        });
+    }
+    if let Some(bv) = fv.get("brow") {
+        if let Some(c) = bv.get("center").and_then(|v| parse_vec3(v, "face.brow.center", -2.0, 2.0, errors)) {
+            let mut overrides = HashMap::new();
+            if let Some(ov_entries) = bv.get("radiusOverrides").and_then(|v| v.as_object()) {
+                for (k, v) in ov_entries {
+                    if let Some(n) = v.as_f64() {
+                        overrides.insert(k.clone(), n);
+                    }
+                }
+            }
+            face.brow = Some(BrowSpec {
+                material: bv.get_str("material").unwrap_or("brow").to_string(),
+                center: c,
+                radius: bv.get_f64("radius").unwrap_or(0.024),
+                radius_overrides: overrides,
+                y_scale: bv.get_f64("yScale").unwrap_or(0.72),
+            });
+        }
+    }
+    if let Some(eiv) = fv.get("earInner") {
+        if let Some(piv) = eiv.get("pivot").and_then(|v| parse_vec3(v, "face.earInner.pivot", -2.0, 2.0, errors)) {
+            let y_range = eiv
+                .get("yRange")
+                .and_then(|v| parse_vec2(v, "face.earInner.yRange", -2.0, 2.0, errors))
+                .unwrap_or([0.01, 0.13]);
+            face.ear_inner = Some(EarInnerSpec {
+                material: eiv.get_str("material").unwrap_or("earInner").to_string(),
+                pivot: piv,
+                y_range,
+                min_x: eiv.get_f64("minX").unwrap_or(0.0),
+                max_abs_z: eiv.get_f64("maxAbsZ").unwrap_or(0.045),
+            });
+        }
+    }
+    face
+}
+
 fn parse_variants(
     var_opt: Option<&JsonValue>,
     default_variant: &str,
@@ -1839,6 +1967,63 @@ fn parse_variants(
             errors.push(format!("animal.variants.{vid}.palettes.day.primary: required"));
         }
 
+        let size_scale = opt_num(vobj, "sizeScale", &format!("animal.variants.{vid}"), 0.3, 2.5, errors)
+            .unwrap_or(1.0);
+        let mut part_overrides = HashMap::new();
+        if let Some(pov) = vobj.get("partOverrides").and_then(|x| x.as_object()) {
+            for (pid, po) in pov {
+                let prefix = format!("variants.{vid}.partOverrides.{pid}");
+                part_overrides.insert(
+                    pid.clone(),
+                    VariantPartOverride {
+                        hidden: po.get_bool("hidden").unwrap_or(false),
+                        a: po.get("a").and_then(|v| parse_body_point(v, &format!("{prefix}.a"), errors)),
+                        b: po.get("b").and_then(|v| parse_body_point(v, &format!("{prefix}.b"), errors)),
+                        ra: po.get_f64("ra"),
+                        rb: po.get_f64("rb"),
+                        r: po.get_f64("r"),
+                        center: po.get("center").and_then(|v| parse_body_point(v, &format!("{prefix}.center"), errors)),
+                        radii: po.get("radii").and_then(|v| parse_vec3(v, &format!("{prefix}.radii"), 0.001, 2.0, errors)),
+                        radius: po.get_f64("radius"),
+                        scale: po.get("scale").and_then(|v| parse_vec3(v, &format!("{prefix}.scale"), 0.1, 5.0, errors)),
+                        pivot: po.get("pivot").and_then(|v| parse_vec3(v, &format!("{prefix}.pivot"), -2.0, 2.0, errors)),
+                        k: po.get_f64("k"),
+                    },
+                );
+            }
+        }
+        let mut extra_parts = Vec::new();
+        if let Some(ep_arr) = vobj.get("extraParts").and_then(|x| x.as_array()) {
+            for (ei, epv) in ep_arr.iter().enumerate() {
+                if let Some(p) = parse_single_part(epv, &format!("variants.{vid}.extraParts[{ei}]"), errors) {
+                    extra_parts.push(p);
+                }
+            }
+        }
+        let face_overrides = vobj.get("faceOverrides").map(|fv| parse_face_spec(fv, errors));
+        let tail_override = vobj.get("tailOverride").map(|tv| {
+            let kind = tv.get_str("kind").map(|s| match s {
+                "curled" => TailKind::Curled,
+                "s_curve" => TailKind::SCurve,
+                "fan_fin" => TailKind::FanFin,
+                "plume" => TailKind::Plume,
+                "stub" => TailKind::Stub,
+                _ => TailKind::None,
+            });
+            TailOverrideSpec {
+                kind,
+                segments: tv.get_f64("segments").map(|n| (n as usize).clamp(1, 16)),
+                radius_start: tv.get_f64("radiusStart"),
+                radius_end: tv.get_f64("radiusEnd"),
+                blend_k: tv.get_f64("blendK"),
+                base_pitch: tv.get_f64("basePitch"),
+                base_lift: tv.get_f64("baseLift"),
+                nap_curl: tv.get_f64("napCurl"),
+                length: tv.get_f64("length"),
+                sway_amp: tv.get_f64("swayAmp"),
+            }
+        });
+
         order.push(vid.clone());
         map.insert(
             vid.clone(),
@@ -1846,6 +2031,11 @@ fn parse_variants(
                 label_en,
                 label_ja,
                 palettes,
+                size_scale,
+                part_overrides,
+                extra_parts,
+                face_overrides,
+                tail_override,
             },
         );
     }
@@ -1882,8 +2072,23 @@ fn parse_behavior(beh_opt: Option<&JsonValue>) -> BehaviorSpec {
     if let Some(v) = bv.get_f64("zoomiesSpeed") {
         b.zoomies_speed = v;
     }
+    if let Some(v) = bv.get_f64("paceVariation") {
+        b.pace_variation = v.clamp(0.0, 0.8);
+    }
+    if let Some(v) = bv.get_f64("burstChance") {
+        b.burst_chance = v.clamp(0.0, 0.9);
+    }
     if let Some(v) = bv.get_f64("minTurnRadius") {
         b.min_turn_radius = v;
+    }
+    if let Some(v) = bv.get_bool("canPerch") {
+        b.can_perch = v;
+    }
+    if let Some(v) = bv.get_f64("perchChance") {
+        b.perch_chance = v.clamp(0.0, 1.0);
+    }
+    if let Some(v) = bv.get_f64("maxPerchLift") {
+        b.max_perch_lift = v.clamp(0.0, 0.8);
     }
     if let Some(s) = bv.get_str("ballReaction") {
         b.ball_reaction = match s {
@@ -1935,6 +2140,8 @@ pub struct BackgroundSpaceSpec {
     pub persp_pow: f64,
     pub scale_min: f64,
     pub scale_max: f64,
+    pub water: Option<WaterZone>,
+    pub perches: Vec<StagePerch>,
 }
 
 #[derive(Clone, Debug)]
@@ -2010,6 +2217,9 @@ pub struct SeaweedStrandSpec {
     pub sway_amp: f64,
     pub phase: Option<f64>,
     pub glyphs: [char; 2],
+    pub z: Option<f64>,
+    pub foreground: bool,
+    pub depth: Option<f64>,
 }
 
 #[derive(Clone, Debug)]
@@ -2030,6 +2240,8 @@ pub struct AsciiPropItemSpec {
     pub lines: Vec<String>,
     pub color_slot: String,
     pub depth: f64,
+    pub z: Option<f64>,
+    pub foreground: bool,
     pub themes: Option<Vec<String>>,
 }
 
@@ -2069,6 +2281,21 @@ pub enum BackgroundLayerSpec {
         caustic_rays: bool,
         ray_count: usize,
         color_slot: String,
+    },
+    TankFrame {
+        hood_height_y: f64,
+        wall_bottom_y: Option<f64>,
+        rock_silhouette: bool,
+        caustic_rays: bool,
+        caustic_bed: bool,
+        ray_count: usize,
+        glass_sheen: bool,
+    },
+    Shoreline {
+        foam_glyphs: [char; 2],
+        caustic_bed: bool,
+        bank_slope_rows: usize,
+        ripples: bool,
     },
     Seaweed {
         strands: Vec<SeaweedStrandSpec>,
@@ -2184,6 +2411,77 @@ pub fn parse_background_spec(raw: &JsonValue) -> Result<BackgroundSpecV1, String
             .get("scaleRange")
             .and_then(|v| parse_vec2(v, "background.space.scaleRange", 0.1, 2.5, &mut errors))
             .unwrap_or([0.42, 1.2]);
+        let water = sp.get("water").and_then(|wv| {
+            if wv.as_object().is_none() {
+                errors.push("background.space.water: expected object".to_string());
+                return None;
+            }
+            let mode = match wv.get_str("mode") {
+                Some("all") => WaterMode::All,
+                Some("front") => WaterMode::Front,
+                _ => {
+                    errors.push("background.space.water.mode: must be all | front".to_string());
+                    WaterMode::Front
+                }
+            };
+            let surface_y = wv
+                .get("surfaceY")
+                .and_then(|v| check_num(v, "background.space.water.surfaceY", 0.05, 0.95, &mut errors))
+                .unwrap_or(0.57);
+            let shore_z = opt_num(wv, "shoreZ", "background.space.water", 0.1, 0.9, &mut errors).unwrap_or(0.44);
+            let shore_wave_amp = opt_num(wv, "shoreWaveAmp", "background.space.water", 0.0, 0.25, &mut errors).unwrap_or(0.04);
+            let shore_wave_freq = wv.get_f64("shoreWaveFreq").unwrap_or(1.0);
+            let depth_range = wv
+                .get("depthRange")
+                .and_then(|v| parse_vec2(v, "background.space.water.depthRange", 0.05, 0.98, &mut errors))
+                .unwrap_or([0.6, 0.9]);
+            Some(WaterZone {
+                mode,
+                surface_y,
+                shore_z,
+                shore_wave_amp,
+                shore_wave_freq,
+                depth_range: [depth_range[0].min(depth_range[1]), depth_range[0].max(depth_range[1])],
+            })
+        });
+        let mut perches = Vec::new();
+        if let Some(parr) = sp.get("perches").and_then(|v| v.as_array()) {
+            if parr.len() > 16 {
+                errors.push("background.space.perches: max 16 perches".to_string());
+            }
+            for (i, pv) in parr.iter().enumerate() {
+                let pid = pv.get_str("id").unwrap_or("").to_string();
+                if !is_valid_id(&pid) {
+                    errors.push(format!("background.space.perches[{i}].id: invalid id"));
+                }
+                let px = opt_num(pv, "x", &format!("background.space.perches[{i}]"), 0.04, 0.96, &mut errors).unwrap_or(0.5);
+                let pz = opt_num(pv, "z", &format!("background.space.perches[{i}]"), 0.06, 0.94, &mut errors).unwrap_or(0.5);
+                let py = opt_num(pv, "y", &format!("background.space.perches[{i}]"), 0.06, 0.94, &mut errors).unwrap_or(0.5);
+                let width = opt_num(pv, "width", &format!("background.space.perches[{i}]"), 0.02, 0.5, &mut errors).unwrap_or(0.08);
+                let mut kinds = Vec::new();
+                if let Some(karr) = pv.get("kinds").and_then(|v| v.as_array()) {
+                    for kv in karr {
+                        match kv.as_str() {
+                            Some("bird") => kinds.push(PerchKind::Bird),
+                            Some("jump") => kinds.push(PerchKind::Jump),
+                            Some("any") => kinds.push(PerchKind::Any),
+                            other => errors.push(format!("background.space.perches[{i}].kinds: invalid {other:?}")),
+                        }
+                    }
+                }
+                if kinds.is_empty() {
+                    kinds.push(PerchKind::Any);
+                }
+                perches.push(StagePerch {
+                    id: pid,
+                    x: px,
+                    z: pz,
+                    y: py,
+                    width,
+                    kinds,
+                });
+            }
+        }
         BackgroundSpaceSpec {
             kind,
             horizon_y: hy,
@@ -2191,6 +2489,8 @@ pub fn parse_background_spec(raw: &JsonValue) -> Result<BackgroundSpecV1, String
             persp_pow: pp,
             scale_min: scale_range[0],
             scale_max: scale_range[1],
+            water,
+            perches,
         }
     } else {
         errors.push("background.space: required object".to_string());
@@ -2201,6 +2501,8 @@ pub fn parse_background_spec(raw: &JsonValue) -> Result<BackgroundSpecV1, String
             persp_pow: 1.38,
             scale_min: 0.42,
             scale_max: 1.2,
+            water: None,
+            perches: Vec::new(),
         }
     };
 
@@ -2412,6 +2714,28 @@ fn parse_layers(layers_opt: Option<&JsonValue>, errors: &mut Vec<String>) -> Vec
                 ray_count: lv.get_f64("rayCount").map(|n| n as usize).unwrap_or(5),
                 color_slot: lv.get_str("colorSlot").unwrap_or("skyTop").to_string(),
             },
+            "tank_frame" => BackgroundLayerSpec::TankFrame {
+                hood_height_y: lv.get_f64("hoodHeightY").unwrap_or(0.14),
+                wall_bottom_y: lv.get_f64("wallBottomY"),
+                rock_silhouette: lv.get_bool("rockSilhouette").unwrap_or(true),
+                caustic_rays: lv.get_bool("causticRays").unwrap_or(true),
+                caustic_bed: lv.get_bool("causticBed").unwrap_or(true),
+                ray_count: lv.get_f64("rayCount").map(|n| (n as usize).max(1)).unwrap_or(5),
+                glass_sheen: lv.get_bool("glassSheen").unwrap_or(true),
+            },
+            "shoreline" => {
+                let f_arr = lv.get("foamGlyphs").and_then(|v| v.as_array());
+                let foam_glyphs = [
+                    f_arr.and_then(|a| a.first()?.as_str()?.chars().next()).unwrap_or('~'),
+                    f_arr.and_then(|a| a.get(1)?.as_str()?.chars().next()).unwrap_or('-'),
+                ];
+                BackgroundLayerSpec::Shoreline {
+                    foam_glyphs,
+                    caustic_bed: lv.get_bool("causticBed").unwrap_or(true),
+                    bank_slope_rows: lv.get_f64("bankSlopeRows").map(|n| n as usize).unwrap_or(2),
+                    ripples: lv.get_bool("ripples").unwrap_or(true),
+                }
+            }
             "seaweed" => {
                 let mut strands = Vec::new();
                 if let Some(sarr) = lv.get("strands").and_then(|v| v.as_array()) {
@@ -2428,6 +2752,9 @@ fn parse_layers(layers_opt: Option<&JsonValue>, errors: &mut Vec<String>) -> Vec
                             sway_amp: sv.get_f64("swayAmp").unwrap_or(1.2),
                             phase: sv.get_f64("phase"),
                             glyphs,
+                            z: sv.get_f64("z"),
+                            foreground: sv.get_bool("foreground").unwrap_or(false),
+                            depth: sv.get_f64("depth"),
                         });
                     }
                 }
@@ -2509,13 +2836,25 @@ fn parse_layers(layers_opt: Option<&JsonValue>, errors: &mut Vec<String>) -> Vec
                         if lines.iter().any(|l| l.chars().count() > 48) {
                             errors.push(format!("background.layers[{i}].items[{k}].lines: line max 48 chars"));
                         }
+                        let foreground = iv.get_bool("foreground").unwrap_or(false);
+                        let z = iv.get_f64("z");
+                        let explicit_depth = iv.get_f64("depth");
+                        let depth = if foreground {
+                            explicit_depth.unwrap_or(3.2)
+                        } else if let Some(zv) = z {
+                            crate::core::scene::depth_for_z(zv) + 2.8
+                        } else {
+                            explicit_depth.unwrap_or(86.0)
+                        };
                         items.push(AsciiPropItemSpec {
                             x: iv.get_f64("x").unwrap_or(0.5),
                             y: iv.get_f64("y").unwrap_or(0.5),
                             anchor: iv.get_str("anchor").unwrap_or("bottom").to_string(),
                             lines,
                             color_slot: iv.get_str("colorSlot").unwrap_or("monoMid").to_string(),
-                            depth: iv.get_f64("depth").unwrap_or(86.0),
+                            depth,
+                            z,
+                            foreground,
                             themes: parse_str_list(iv.get("themes")),
                         });
                     }

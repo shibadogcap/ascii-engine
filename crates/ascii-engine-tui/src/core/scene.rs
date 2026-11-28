@@ -81,6 +81,43 @@ pub struct SceneLighting {
     pub ball: Rgb,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WaterMode {
+    All,
+    Front,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PerchKind {
+    Bird,
+    Jump,
+    Any,
+}
+
+#[derive(Clone, Debug)]
+pub struct WaterZone {
+    pub mode: WaterMode,
+    pub surface_y: f64,
+    pub shore_z: f64,
+    pub shore_wave_amp: f64,
+    pub shore_wave_freq: f64,
+    pub depth_range: [f64; 2],
+}
+
+#[derive(Clone, Debug)]
+pub struct StagePerch {
+    pub id: String,
+    pub x: f64,
+    pub z: f64,
+    pub y: f64,
+    pub width: f64,
+    pub kinds: Vec<PerchKind>,
+}
+
+pub fn depth_for_z(z: f64) -> f64 {
+    65.0 - clamp(z, 0.0, 1.0) * 55.0
+}
+
 pub trait SceneSpace {
     #[allow(dead_code)]
     fn kind(&self) -> &str;
@@ -92,6 +129,33 @@ pub trait SceneSpace {
     fn screen_y_to_z(&self, screen_y: f64, css_h: f64) -> f64;
     fn z_slope(&self, z: f64) -> f64;
     fn actor_scale_px(&self, css_w: f64, css_h: f64, z: f64, size: f64) -> f64;
+    fn water_zone(&self) -> Option<&WaterZone> {
+        None
+    }
+    fn perches(&self) -> &[StagePerch] {
+        &[]
+    }
+    fn shore_z_at(&self, norm_x: f64, time: f64) -> f64 {
+        let Some(wz) = self.water_zone() else {
+            return 1.2;
+        };
+        if wz.mode == WaterMode::All {
+            return 0.0;
+        }
+        let freq = wz.shore_wave_freq.max(0.1);
+        let w1 = (norm_x * std::f64::consts::PI * 1.45 * freq + 0.4 + time * 0.45).sin() * wz.shore_wave_amp;
+        let w2 = (norm_x * std::f64::consts::PI * 3.1 * freq - 0.6).cos() * wz.shore_wave_amp * 0.35;
+        clamp(wz.shore_z + w1 + w2, 0.12, 0.88)
+    }
+    fn is_point_in_water(&self, norm_x: f64, z: f64, time: f64) -> bool {
+        let Some(wz) = self.water_zone() else {
+            return false;
+        };
+        if wz.mode == WaterMode::All {
+            return true;
+        }
+        z >= self.shore_z_at(norm_x, time)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -102,6 +166,8 @@ pub struct PerspectiveGroundSpace {
     pub persp: f64,
     pub scale_min: f64,
     pub scale_max: f64,
+    pub water_zone: Option<WaterZone>,
+    pub perches: Vec<StagePerch>,
 }
 
 impl Default for PerspectiveGroundSpace {
@@ -113,6 +179,8 @@ impl Default for PerspectiveGroundSpace {
             persp: PERSP,
             scale_min: 0.42,
             scale_max: 1.2,
+            water_zone: None,
+            perches: Vec::new(),
         }
     }
 }
@@ -156,6 +224,14 @@ impl SceneSpace for PerspectiveGroundSpace {
         let max_s = 230.0_f64.min(css_h * 0.44).min(css_w * 0.35);
         let clamped = clamp(base, min_s, max_s.max(min_s));
         clamped * size * (self.scale_min + z.clamp(0.0, 1.0) * (self.scale_max - self.scale_min))
+    }
+
+    fn water_zone(&self) -> Option<&WaterZone> {
+        self.water_zone.as_ref()
+    }
+
+    fn perches(&self) -> &[StagePerch] {
+        &self.perches
     }
 }
 
@@ -283,6 +359,11 @@ impl BallProp {
         let scale = space.actor_scale_px(viewport.css_w, viewport.css_h, self.z, 1.0);
         let row = ((ground_y - self.h * scale * 0.9) / viewport.cell_h).round() as i64;
         let ch = if self.caught_by.is_some() { 'o' } else { 'O' };
-        grid.write(col, row, ch, lighting.ball, 2.0);
+        let depth = if self.caught_by.is_some() {
+            0.5
+        } else {
+            depth_for_z(self.z) + 0.5
+        };
+        grid.write(col, row, ch, lighting.ball, depth);
     }
 }

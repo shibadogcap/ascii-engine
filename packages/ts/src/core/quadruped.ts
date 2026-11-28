@@ -369,6 +369,7 @@ export interface BicycleSteerInput {
   skipHorizontalContain: boolean;
   isVisitor: boolean;
   stopAtDepthZ?: number | null;
+  zBounds?: readonly [number, number];
 }
 
 export interface BicycleBodyState {
@@ -413,11 +414,13 @@ export function stepBicycleArc(
         nudged = true;
       }
     }
-    if (body.z < marginZ) {
-      sz += (marginZ - body.z) * 5.5;
+    const zMin = steer.zBounds ? Math.max(marginZ, steer.zBounds[0]) : marginZ;
+    const zMax = steer.zBounds ? Math.min(1 - marginZ, steer.zBounds[1]) : 1 - marginZ;
+    if (body.z < zMin) {
+      sz += (zMin - body.z) * 6.5;
       nudged = true;
-    } else if (body.z > 1 - marginZ) {
-      sz -= (body.z - (1 - marginZ)) * 5.5;
+    } else if (body.z > zMax) {
+      sz -= (body.z - zMax) * 6.5;
       nudged = true;
     }
     if (nudged) {
@@ -436,7 +439,7 @@ export function stepBicycleArc(
     hasSteerGoal && Math.abs(headingErr) > 0.35 && desiredSpeed > 0.05
       ? Math.max(desiredSpeed * 0.72, 0.42)
       : desiredSpeed;
-  const speedAccel = minArcSpeed > body.speed ? 3.0 : 4.4;
+  const speedAccel = minArcSpeed > body.speed ? 3.8 : 4.8;
   body.speed = lerp(body.speed, minArcSpeed, 1 - Math.exp(-speedAccel * dt));
 
   const maxCurvatureTurn =
@@ -468,16 +471,18 @@ export function stepBicycleArc(
     body.z = steer.stopAtDepthZ;
   }
 
+  const clampZMin = steer.zBounds?.[0] ?? 0.06;
+  const clampZMax = steer.zBounds?.[1] ?? 0.94;
   if (steer.contain && !steer.skipHorizontalContain) {
     const mX = clamp((scalePx * 0.34) / yardW, 0.05, 0.16);
     body.x = clamp(body.x, mX, 1 - mX);
-    body.z = clamp(body.z, 0.06, 0.94);
+    body.z = clamp(body.z, clampZMin, clampZMax);
   } else if (!steer.isVisitor) {
     if (body.x > 1.14) body.x = -0.14;
     if (body.x < -0.14) body.x = 1.14;
-    body.z = clamp(body.z, 0.06, 0.94);
+    body.z = clamp(body.z, clampZMin, clampZMax);
   } else {
-    body.z = clamp(body.z, 0.08, 0.92);
+    body.z = clamp(body.z, Math.max(0.08, clampZMin), Math.min(0.92, clampZMax));
   }
 
   const actualDx = body.x - prevX;

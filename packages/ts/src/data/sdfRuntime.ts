@@ -20,10 +20,12 @@ import {
 import type {
   AnimalSpecV1,
   BodyPointSpec,
+  FaceMaterialsSpec,
   JointName,
   MaterialSlotSpec,
   RgbTuple,
   SdfPartSpec,
+  TailSpec,
 } from "./types";
 
 export interface BipedLegPose {
@@ -100,9 +102,89 @@ interface FinSegment3D {
   rb: number;
 }
 
+export interface ResolvedVariantGeometry {
+  parts: SdfPartSpec[];
+  tail?: TailSpec;
+  face?: FaceMaterialsSpec;
+}
+
+export function resolveVariantGeometry(
+  spec: AnimalSpecV1,
+  variantId?: string,
+): ResolvedVariantGeometry {
+  const variant = variantId ? spec.variants[variantId] : undefined;
+  const partOv = variant?.partOverrides;
+  const extraParts = variant?.extraParts;
+  let parts: SdfPartSpec[];
+
+  if (!partOv && (!extraParts || extraParts.length === 0)) {
+    parts = spec.geometry.parts;
+  } else {
+    parts = [];
+    for (const part of spec.geometry.parts) {
+      const ov = part.id && partOv ? partOv[part.id] : undefined;
+      if (ov?.hidden) continue;
+      if (!ov) {
+        parts.push(part);
+      } else {
+        parts.push({
+          ...part,
+          ...(ov.a !== undefined ? { a: ov.a } : {}),
+          ...(ov.b !== undefined ? { b: ov.b } : {}),
+          ...(ov.ra !== undefined ? { ra: ov.ra } : {}),
+          ...(ov.rb !== undefined ? { rb: ov.rb } : {}),
+          ...(ov.r !== undefined ? { r: ov.r } : {}),
+          ...(ov.center !== undefined ? { center: ov.center } : {}),
+          ...(ov.radii !== undefined ? { radii: ov.radii } : {}),
+          ...(ov.radius !== undefined ? { radius: ov.radius } : {}),
+          ...(ov.scale !== undefined ? { scale: ov.scale } : {}),
+          ...(ov.pivot !== undefined ? { pivot: ov.pivot } : {}),
+          ...(ov.k !== undefined ? { k: ov.k } : {}),
+        });
+      }
+    }
+    if (extraParts) {
+      for (const ep of extraParts) parts.push(ep);
+    }
+  }
+
+  const tail = variant?.tailOverride
+    ? ({ ...spec.geometry.tail, ...variant.tailOverride } as TailSpec)
+    : spec.geometry.tail;
+
+  const baseFace = spec.materials.face;
+  const faceOv = variant?.faceOverrides;
+  let face = baseFace;
+  if (faceOv) {
+    face = {
+      ...baseFace,
+      ...faceOv,
+      nose: faceOv.nose ? { ...baseFace?.nose, ...faceOv.nose } : baseFace?.nose,
+      eyes: faceOv.eyes
+        ? {
+            ...baseFace?.eyes,
+            ...faceOv.eyes,
+            iris:
+              faceOv.eyes.iris !== undefined
+                ? faceOv.eyes.iris
+                : baseFace?.eyes?.iris,
+          }
+        : baseFace?.eyes,
+      mouth: faceOv.mouth ? { ...baseFace?.mouth, ...faceOv.mouth } : baseFace?.mouth,
+      brow: faceOv.brow ? { ...baseFace?.brow, ...faceOv.brow } : baseFace?.brow,
+      earInner: faceOv.earInner ? { ...baseFace?.earInner, ...faceOv.earInner } : baseFace?.earInner,
+    } as FaceMaterialsSpec;
+  }
+
+  return { parts, tail, face };
+}
+
 export interface PreparedDataAnimalSDF {
   spec: AnimalSpecV1;
   pose: DataAnimalPose;
+  parts: SdfPartSpec[];
+  tailSpec?: TailSpec;
+  faceSpec?: FaceMaterialsSpec;
   cosYaw: number;
   sinYaw: number;
   cosHeadPitch: number;
@@ -244,7 +326,9 @@ function combineOp(d: number, dPart: number, part: SdfPartSpec): number {
 export function prepareDataAnimalSDF(
   spec: AnimalSpecV1,
   pose: DataAnimalPose,
+  variantId?: string,
 ): PreparedDataAnimalSDF {
+  const resolved = resolveVariantGeometry(spec, variantId);
   const cosYaw = Math.cos(pose.heading);
   const sinYaw = Math.sin(pose.heading);
   const cosHeadPitch = Math.cos(-pose.headPitch);
@@ -266,7 +350,7 @@ export function prepareDataAnimalSDF(
   const headParts: SdfPartSpec[] = [];
   const earParts: SdfPartSpec[] = [];
 
-  for (const part of spec.geometry.parts) {
+  for (const part of resolved.parts) {
     if (!partActive(part, pose)) continue;
     if (part.space === "body") {
       const a = resolvePoint(pose, part.a);
@@ -292,7 +376,7 @@ export function prepareDataAnimalSDF(
   }
 
   // Tail geometry precompute
-  const tailSpec = spec.geometry.tail;
+  const tailSpec = resolved.tail;
   const tailKind = tailSpec?.kind ?? "none";
   const tailSegments = Math.max(1, Math.min(16, tailSpec?.segments ?? 7));
   const tailPts = new Float32Array((tailSegments + 1) * 4);
@@ -515,6 +599,9 @@ export function prepareDataAnimalSDF(
   return {
     spec,
     pose,
+    parts: resolved.parts,
+    tailSpec: resolved.tail,
+    faceSpec: resolved.face,
     cosYaw,
     sinYaw,
     cosHeadPitch,
@@ -660,7 +747,7 @@ export function evalDataAnimalSDF(
   }
 
   // 4. Tail chain
-  const tailSpec = s.spec.geometry.tail;
+  const tailSpec = s.tailSpec;
   const tailKind = tailSpec?.kind ?? "none";
   if (tailKind === "curled") {
     const tx0 = px - s.tailCx;
@@ -853,7 +940,7 @@ export function classifyDataAnimalMaterial(
   }
 
   // 2. Face details in head local space
-  const face = s.spec.materials.face;
+  const face = s.faceSpec;
   const hx0 = px - p.head.x;
   const hy0 = py - p.head.y;
   const hz0 = pz - p.head.z;
@@ -1007,7 +1094,7 @@ export function classifyDataAnimalMaterial(
           break;
         }
         case "tail_outer": {
-          if (px < p.hip.x + 0.04 && py > p.hip.y + 0.06 && s.spec.geometry.tail?.kind === "curled") {
+          if (px < p.hip.x + 0.04 && py > p.hip.y + 0.06 && s.tailSpec?.kind === "curled") {
             let dTailSurf = 1e6;
             const tp = s.tailPts;
             for (let k = 0; k < s.tailSegments; k++) {
@@ -1189,7 +1276,7 @@ export class DataAnimalSdfVolume implements SdfVolume {
     variantId: string,
     collar: boolean,
   ) {
-    this.prep = prepareDataAnimalSDF(spec, pose);
+    this.prep = prepareDataAnimalSDF(spec, pose, variantId);
     this.cosYaw = this.prep.cosYaw;
     this.sinYaw = this.prep.sinYaw;
     this.boundScreenX = this.prep.boundScreenX;
@@ -1323,7 +1410,7 @@ export function buildDataAnimalSkeleton(
   }
   for (const pt of spine) joints.push({ pos: pt, glyph: "+", color: accent, depth: 6 });
 
-  const face = prep.spec.materials.face;
+  const face = prep.faceSpec;
   if (face?.nose) {
     const nc = face.nose.center;
     const cosP = Math.cos(pose.headPitch);
@@ -1341,7 +1428,7 @@ export function buildDataAnimalSkeleton(
     joints.push({ pos: nose, glyph: "o", color: accent, depth: 5 });
   }
 
-  const tailKind = prep.spec.geometry.tail?.kind ?? "none";
+  const tailKind = prep.tailSpec?.kind ?? "none";
   if (tailKind === "curled" || tailKind === "s_curve" || tailKind === "plume" || tailKind === "stub") {
     for (let i = 0; i < prep.tailSegments; i++) {
       const a = i * 4;

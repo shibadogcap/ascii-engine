@@ -230,17 +230,22 @@ impl SceneEngine {
         let snapshots: Vec<PeerSnapshot> = self
             .actors
             .iter()
-            .map(|a| PeerSnapshot {
-                id: a.id(),
-                species: a.species().to_string(),
-                x: a.x(),
-                z: a.z(),
-                heading: a.heading(),
-                speed: a.speed(),
-                scale_px: space.actor_scale_px(viewport.css_w, viewport.css_h, a.z(), a.size()),
-                ignore_overlap: a.ignore_overlap(),
-                is_visitor: a.is_visitor(),
-                play_mode: a.play_mode(),
+            .map(|a| {
+                let b = a.bounds(&viewport, space);
+                PeerSnapshot {
+                    id: a.id(),
+                    species: a.species().to_string(),
+                    x: a.x(),
+                    z: a.z(),
+                    heading: a.heading(),
+                    speed: a.speed(),
+                    scale_px: b.scale_px,
+                    center_y: b.center_y,
+                    active_perch_id: a.active_perch_id().map(|s| s.to_string()),
+                    ignore_overlap: a.ignore_overlap(),
+                    is_visitor: a.is_visitor(),
+                    play_mode: a.play_mode(),
+                }
             })
             .collect();
 
@@ -364,7 +369,7 @@ impl SceneEngine {
                 }
                 let ba = self.actors[i].bounds(viewport, space);
                 let bb = self.actors[j].bounds(viewport, space);
-                if (ba.center_y - bb.center_y).abs() > (ba.scale_px + bb.scale_px) * 0.52 {
+                if (ba.center_y - bb.center_y).abs() > (ba.scale_px + bb.scale_px) * 0.56 {
                     continue;
                 }
                 let za = space.z_slope(self.actors[i].z());
@@ -372,16 +377,31 @@ impl SceneEngine {
                 let dx = (self.actors[j].x() - self.actors[i].x()) * yard_w;
                 let dz = ((self.actors[j].z() - self.actors[i].z()) * yard_h * (za + zb) * 0.5) / 0.8;
                 let dist = (dx * dx + dz * dz).sqrt();
-                let min_dist = ba.overlap_radius_px + bb.overlap_radius_px;
+                let min_dist = (ba.overlap_radius_px + bb.overlap_radius_px) * 0.68;
                 if dist < min_dist && dist > 1e-3 {
                     let nx = dx / dist;
                     let nz = dz / dist;
-                    let push = (min_dist - dist) * 0.5 * 0.35;
-                    let shift_x = (nx * push) / yard_w;
-                    let shift_za = (nz * push * 0.8) / (yard_h * za);
-                    let shift_zb = (nz * push * 0.8) / (yard_h * zb);
-                    self.actors[i].apply_overlap_nudge(-shift_x, -shift_za, viewport, space);
-                    self.actors[j].apply_overlap_nudge(shift_x, shift_zb, viewport, space);
+                    let depth = (min_dist - dist) * 0.18;
+                    let sa = self.actors[i].speed();
+                    let sb = self.actors[j].speed();
+                    let (wa, wb) = if sa < 0.04 && sb >= 0.04 {
+                        (0.08, 0.92)
+                    } else if sb < 0.04 && sa >= 0.04 {
+                        (0.92, 0.08)
+                    } else {
+                        let sum = sa + sb;
+                        if sum > 0.08 {
+                            let r = (sa / sum).clamp(0.2, 0.8);
+                            (r, 1.0 - r)
+                        } else {
+                            (0.5, 0.5)
+                        }
+                    };
+                    let shift_x = (nx * depth) / yard_w;
+                    let shift_za = (nz * depth * 0.8) / (yard_h * za);
+                    let shift_zb = (nz * depth * 0.8) / (yard_h * zb);
+                    self.actors[i].apply_overlap_nudge(-shift_x * wa, -shift_za * wa, viewport, space);
+                    self.actors[j].apply_overlap_nudge(shift_x * wb, shift_zb * wb, viewport, space);
                 }
             }
         }
@@ -406,7 +426,8 @@ impl SceneEngine {
 
         let total = order.len();
         for (rank, &idx) in order.iter().enumerate() {
-            let lane_depth_offset = (total - rank) as f64 * 5.0;
+            let lane_depth_offset = crate::core::scene::depth_for_z(self.actors[idx].z())
+                + (total - rank) as f64 * 0.02;
             let ctx = ActorRenderContext {
                 viewport: &viewport,
                 space,

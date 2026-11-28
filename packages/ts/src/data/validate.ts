@@ -151,6 +151,25 @@ export function validateAnimalSpec(raw: unknown): ValidationResult<AnimalSpecV1>
       if (g.boundFlightDuty !== undefined) {
         checkNum(g.boundFlightDuty, "animal.rig.quadruped.gait.boundFlightDuty", 0.25, 0.85, errors);
       }
+      if (g.boundStride !== undefined) {
+        checkNum(g.boundStride, "animal.rig.quadruped.gait.boundStride", 0.5, 2.2, errors);
+      }
+      if (g.boundSpineFlex !== undefined) {
+        checkNum(g.boundSpineFlex, "animal.rig.quadruped.gait.boundSpineFlex", 0.0, 0.4, errors);
+      }
+    }
+    if (isPlainObject(raw.rig.aquatic)) {
+      const aq = raw.rig.aquatic;
+      if (aq.swimSpeed !== undefined) checkVec(aq.swimSpeed, 2, "animal.rig.aquatic.swimSpeed", errors, 0.1, 6.0);
+      if (aq.swimZoomiesSpeed !== undefined) checkNum(aq.swimZoomiesSpeed, "animal.rig.aquatic.swimZoomiesSpeed", 0.1, 8.0, errors);
+      if (aq.verticalSpeed !== undefined) checkNum(aq.verticalSpeed, "animal.rig.aquatic.verticalSpeed", 0.01, 2.0, errors);
+      if (aq.pitchGain !== undefined) checkNum(aq.pitchGain, "animal.rig.aquatic.pitchGain", 0.0, 6.0, errors);
+      if (aq.bankGain !== undefined) checkNum(aq.bankGain, "animal.rig.aquatic.bankGain", 0.0, 2.0, errors);
+      if (aq.wingStrokeFreq !== undefined) checkNum(aq.wingStrokeFreq, "animal.rig.aquatic.wingStrokeFreq", 0.5, 24.0, errors);
+      if (aq.wingStrokeAmp !== undefined) checkNum(aq.wingStrokeAmp, "animal.rig.aquatic.wingStrokeAmp", 0.0, 1.0, errors);
+      if (aq.undulateFreq !== undefined) checkNum(aq.undulateFreq, "animal.rig.aquatic.undulateFreq", 0.5, 24.0, errors);
+      if (aq.undulateAmp !== undefined) checkNum(aq.undulateAmp, "animal.rig.aquatic.undulateAmp", 0.0, 0.4, errors);
+      if (aq.preferWater !== undefined) checkNum(aq.preferWater, "animal.rig.aquatic.preferWater", 0.0, 1.0, errors);
     }
     if (isPlainObject(raw.rig.swim)) {
       if (raw.rig.swim.depthRange !== undefined) {
@@ -188,7 +207,20 @@ export function validateAnimalSpec(raw: unknown): ValidationResult<AnimalSpecV1>
       if (raw.rig.hover.foldedWingTip !== undefined) {
         checkVec(raw.rig.hover.foldedWingTip, 3, "animal.rig.hover.foldedWingTip", errors, -2.0, 2.0);
       }
+      if (raw.rig.hover.glideBoost !== undefined) {
+        checkNum(raw.rig.hover.glideBoost, "animal.rig.hover.glideBoost", 0.5, 3.0, errors);
+      }
     }
+  }
+  if (isPlainObject(raw.behavior)) {
+    const b = raw.behavior;
+    if (b.paceVariation !== undefined) checkNum(b.paceVariation, "animal.behavior.paceVariation", 0.0, 0.8, errors);
+    if (b.burstChance !== undefined) checkNum(b.burstChance, "animal.behavior.burstChance", 0.0, 0.9, errors);
+    if (b.canPerch !== undefined && typeof b.canPerch !== "boolean") {
+      errors.push("animal.behavior.canPerch: expected boolean");
+    }
+    if (b.perchChance !== undefined) checkNum(b.perchChance, "animal.behavior.perchChance", 0.0, 1.0, errors);
+    if (b.maxPerchLift !== undefined) checkNum(b.maxPerchLift, "animal.behavior.maxPerchLift", 0.0, 0.8, errors);
   }
 
   if (!isPlainObject(raw.geometry) || !Array.isArray(raw.geometry.parts)) {
@@ -276,6 +308,21 @@ export function validateAnimalSpec(raw: unknown): ValidationResult<AnimalSpecV1>
           checkRgb(rgbVal, `animal.variants.${vid}.palettes.${tName}.${k}`, errors);
         }
       }
+      if (vObj.sizeScale !== undefined) {
+        checkNum(vObj.sizeScale, `animal.variants.${vid}.sizeScale`, 0.3, 2.5, errors);
+      }
+      if (vObj.extraParts !== undefined && (!Array.isArray(vObj.extraParts) || vObj.extraParts.length > 24)) {
+        errors.push(`animal.variants.${vid}.extraParts: max 24 parts`);
+      }
+      if (vObj.partOverrides !== undefined && !isPlainObject(vObj.partOverrides)) {
+        errors.push(`animal.variants.${vid}.partOverrides: expected object`);
+      }
+      if (vObj.faceOverrides !== undefined && !isPlainObject(vObj.faceOverrides)) {
+        errors.push(`animal.variants.${vid}.faceOverrides: expected object`);
+      }
+      if (vObj.tailOverride !== undefined && !isPlainObject(vObj.tailOverride)) {
+        errors.push(`animal.variants.${vid}.tailOverride: expected object`);
+      }
     }
   }
 
@@ -321,6 +368,51 @@ export function validateBackgroundSpec(raw: unknown): ValidationResult<Backgroun
       raw.space.floorBottomY <= raw.space.horizonY + 0.04
     ) {
       errors.push("background.space: floorBottomY must exceed horizonY + 0.04");
+    }
+    if (raw.space.water !== undefined) {
+      if (!isPlainObject(raw.space.water)) {
+        errors.push("background.space.water: expected object");
+      } else {
+        const w = raw.space.water;
+        if (w.mode !== "all" && w.mode !== "front") {
+          errors.push("background.space.water.mode: must be all | front");
+        }
+        checkNum(w.surfaceY, "background.space.water.surfaceY", 0.05, 0.95, errors);
+        if (w.shoreZ !== undefined) checkNum(w.shoreZ, "background.space.water.shoreZ", 0.1, 0.9, errors);
+        if (w.shoreWaveAmp !== undefined) checkNum(w.shoreWaveAmp, "background.space.water.shoreWaveAmp", 0.0, 0.25, errors);
+        if (w.depthRange !== undefined) checkVec(w.depthRange, 2, "background.space.water.depthRange", errors, 0.05, 0.98);
+      }
+    }
+    if (raw.space.perches !== undefined) {
+      if (!Array.isArray(raw.space.perches) || raw.space.perches.length > 16) {
+        errors.push("background.space.perches: expected array of at most 16 items");
+      } else {
+        for (let i = 0; i < raw.space.perches.length; i++) {
+          const p = raw.space.perches[i];
+          if (!isPlainObject(p)) {
+            errors.push(`background.space.perches[${i}]: expected object`);
+            continue;
+          }
+          if (typeof p.id !== "string" || !ID_RE.test(p.id)) {
+            errors.push(`background.space.perches[${i}].id: invalid id`);
+          }
+          checkNum(p.x, `background.space.perches[${i}].x`, 0.04, 0.96, errors);
+          checkNum(p.z, `background.space.perches[${i}].z`, 0.06, 0.94, errors);
+          checkNum(p.y, `background.space.perches[${i}].y`, 0.06, 0.94, errors);
+          if (p.width !== undefined) checkNum(p.width, `background.space.perches[${i}].width`, 0.02, 0.5, errors);
+          if (p.kinds !== undefined) {
+            if (!Array.isArray(p.kinds)) {
+              errors.push(`background.space.perches[${i}].kinds: expected array`);
+            } else {
+              for (const k of p.kinds) {
+                if (k !== "bird" && k !== "jump" && k !== "any") {
+                  errors.push(`background.space.perches[${i}].kinds: invalid kind "${String(k)}"`);
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 

@@ -1,5 +1,5 @@
 import { clamp } from "./math";
-import type { PropRenderContext, PropUpdateContext, SceneProp } from "./scene";
+import { depthForZ, type PropRenderContext, type PropUpdateContext, type SceneProp } from "./scene";
 
 export interface RollingBall {
   active: boolean;
@@ -136,7 +136,7 @@ export class BallProp implements SceneProp {
       return;
     }
 
-    const ballDepth = 1 + (1 - this.z) * 40;
+    const ballDepth = depthForZ(this.z) + 0.5;
     if (this.z < 0.32) {
       writeCell(col, gRow, ".", sh.r, sh.g, sh.b, 70);
       writeCell(col, row, "o", bc.r, bc.g, bc.b, ballDepth);

@@ -627,4 +627,209 @@ mod tests {
             assert!(has_persp && has_beam, "expected perspective diagonals and beams for {th}");
         }
     }
+
+    #[test]
+    fn variant_geometry_overrides_and_size_scale_do_not_mutate_base() {
+        let owl_json = r##"{
+  "schemaVersion": 1,
+  "id": "testowl",
+  "label": { "en": "Test Owl" },
+  "locomotion": "hover",
+  "defaultVariant": "mimizuku",
+  "rig": {
+    "spine": { "hip": [-0.08, 0.25], "chest": [0.02, 0.45], "head": [0.06, 0.68] },
+    "hover": { "baseAltitude": 0.36, "bobAmp": 0.05, "bobFreq": 2.4, "wingFlapFreq": 9.0, "wingFlapAmp": 0.2, "canPerch": true }
+  },
+  "geometry": {
+    "parts": [
+      { "space": "body", "shape": "ellipsoid", "op": "union", "center": { "joint": "chest" }, "radii": [0.22, 0.25, 0.21] },
+      { "id": "ear_tuft", "space": "head", "shape": "round_cone", "op": "union", "mirrorZ": true, "a": [-0.02, 0.14, 0.11], "b": [-0.06, 0.30, 0.19], "ra": 0.036, "rb": 0.012 }
+    ]
+  },
+  "materials": {
+    "slots": [ { "name": "primary", "isPrimary": true }, { "name": "ink", "isInk": true } ],
+    "face": { "eyes": { "material": "ink", "center": [0.14, 0.03, 0.1], "radii": [0.05, 0.05, 0.05] } }
+  },
+  "variants": {
+    "mimizuku": { "label": { "en": "Horned" }, "palettes": { "day": { "primary": [130, 95, 65], "ink": [20, 16, 12] } }, "sizeScale": 1.0 },
+    "shiro": {
+      "label": { "en": "Snowy" },
+      "sizeScale": 0.75,
+      "palettes": { "day": { "primary": [240, 240, 245], "ink": [20, 18, 22] } },
+      "partOverrides": { "ear_tuft": { "hidden": true } },
+      "extraParts": [
+        { "id": "crown_puff", "space": "head", "shape": "sphere", "op": "union", "center": [0.02, 0.19, 0.0], "radius": 0.12 }
+      ],
+      "faceOverrides": {
+        "eyes": { "material": "ink", "center": [0.16, 0.04, 0.14], "radii": [0.08, 0.08, 0.08] }
+      }
+    }
+  }
+}"##;
+        let spec = Arc::new(parse_animal_spec(&parse_json(owl_json).unwrap()).unwrap());
+        assert_eq!(spec.parts.len(), 2);
+        let (m_parts, _, m_face) = crate::data::sdf_runtime::resolve_variant_geometry(&spec, "mimizuku");
+        let (s_parts, _, s_face) = crate::data::sdf_runtime::resolve_variant_geometry(&spec, "shiro");
+        assert_eq!(m_parts.len(), 2);
+        assert!(m_parts.iter().any(|p| p.id == "ear_tuft"));
+        assert!(!s_parts.iter().any(|p| p.id == "ear_tuft"));
+        assert!(s_parts.iter().any(|p| p.id == "crown_puff"));
+        assert!(s_face.eyes.unwrap().radii[0] > m_face.eyes.unwrap().radii[0]);
+        assert_eq!(spec.variants["shiro"].size_scale, 0.75);
+    }
+
+    #[test]
+    fn tank_frame_shoreline_amphibious_and_perch_depth_render_cleanly() {
+        let stage_json = r##"{
+  "schemaVersion": 1,
+  "id": "shoretest",
+  "label": { "en": "Shore Test" },
+  "space": {
+    "kind": "perspective_ground",
+    "horizonY": 0.34,
+    "floorBottomY": 0.92,
+    "perspPow": 1.08,
+    "water": { "mode": "front", "surfaceY": 0.57, "shoreZ": 0.44, "shoreWaveAmp": 0.04, "depthRange": [0.6, 0.9] },
+    "perches": [
+      { "id": "bollard", "x": 0.84, "z": 0.28, "y": 0.43, "width": 0.08, "kinds": ["bird", "jump"] }
+    ]
+  },
+  "themes": {
+    "day": {
+      "isDark": false, "background": "#e8eef2",
+      "skyTop": [126, 178, 224], "skyMid": [174, 210, 236], "skyHorizon": [224, 236, 240],
+      "monoInk": [30, 34, 42], "monoMid": [96, 108, 120], "monoMuted": [152, 162, 172], "monoAccent": [196, 118, 54],
+      "celestial": [250, 214, 116], "celestialGlow": [232, 244, 250],
+      "accentFar": [110, 146, 152], "accentNear": [68, 122, 134], "ground": [198, 184, 152]
+    }
+  },
+  "layers": [
+    { "type": "shoreline", "foamGlyphs": ["~", "-"], "causticBed": true, "bankSlopeRows": 2, "ripples": true },
+    { "type": "tank_frame", "hoodHeightY": 0.14, "wallBottomY": 0.78 },
+    { "type": "ascii_props", "items": [
+      { "x": 0.1, "y": 0.96, "anchor": "bottom", "foreground": true, "lines": ["\\|/"] }
+    ] }
+  ]
+}"##;
+        let bg_spec = Arc::new(parse_background_spec(&parse_json(stage_json).unwrap()).unwrap());
+        let mut bg_reg = BackgroundRegistry::new();
+        register_background_spec(&mut bg_reg, bg_spec);
+        let cfg = BackgroundConfig { theme: Some("day".to_string()), ..Default::default() };
+        let mut bg = bg_reg.create("shoretest", &cfg).unwrap();
+        let mut grid = Grid::new(100, 32);
+        bg.render(&mut grid, 0.5);
+        assert_eq!(bg.space().perches().len(), 1);
+        assert!(bg.space().shore_z_at(0.5, 0.0) < 0.6);
+        assert!(bg.space().is_point_in_water(0.5, 0.75, 0.0));
+        assert!(!bg.space().is_point_in_water(0.5, 0.22, 0.0));
+        let fg_cell = grid.cells[(grid.rows - 2) * grid.cols + 10];
+        assert!(fg_cell.depth < 5.0 || grid.cells.iter().any(|c| c.depth < 5.0 && c.ch != ' '));
+    }
+
+    #[test]
+    fn aquatic_amphibious_dive_gallop_stride_and_jump_perch_behave_cleanly() {
+        let peng_json = r##"{
+  "schemaVersion": 1,
+  "id": "peng",
+  "label": { "en": "Peng" },
+  "locomotion": "biped",
+  "defaultVariant": "emperor",
+  "rig": {
+    "pawY": 0.03,
+    "spine": { "hip": [-0.04, 0.2], "chest": [0.02, 0.5], "head": [0.04, 0.78] },
+    "biped": {
+      "stanceZ": 0.08, "hipOffset": [0.0, -0.04], "stepStride": 0.24, "stepLift": 0.05, "legRadii": [0.04, 0.03], "foot": [0.08, 0.025, 0.055],
+      "wing": { "rootOffset": [0.02, -0.02, 0.14], "tipOffset": [-0.02, -0.22, 0.2], "ra": 0.04, "rb": 0.02 }
+    },
+    "aquatic": {
+      "swimSpeed": [1.25, 1.85], "swimZoomiesSpeed": 2.4, "verticalSpeed": 0.28, "pitchGain": 1.6, "bankGain": 0.24,
+      "swimPose": { "hip": [-0.3, 0.42], "chest": [0.08, 0.45], "head": [0.32, 0.47], "headPitch": 0.04 },
+      "wingStrokeFreq": 6.4, "wingStrokeAmp": 0.3, "undulateFreq": 4.5, "undulateAmp": 0.04, "trailLegs": true, "preferWater": 0.5
+    }
+  },
+  "geometry": { "parts": [ { "space": "body", "shape": "capsule", "op": "union", "a": { "joint": "hip" }, "b": { "joint": "chest" }, "r": 0.16 } ] },
+  "materials": { "slots": [ { "name": "primary", "isPrimary": true }, { "name": "ink", "isInk": true } ] },
+  "variants": { "emperor": { "label": { "en": "Emperor" }, "palettes": { "day": { "primary": [40, 48, 60] } } } }
+}"##;
+        let rabbit_json = r##"{
+  "schemaVersion": 1,
+  "id": "bun",
+  "label": { "en": "Bun" },
+  "locomotion": "quadruped",
+  "defaultVariant": "white",
+  "rig": {
+    "pawY": 0.035,
+    "spine": { "hip": [-0.22, 0.44], "chest": [0.16, 0.46], "head": [0.32, 0.66] },
+    "quadruped": {
+      "sockets": [[0.2, 0.11], [0.2, -0.11], [-0.22, 0.11], [-0.22, -0.11]],
+      "frontRootOffset": [0.02, -0.02, 0.09],
+      "hindRootOffset": [0.0, 0.0, 0.1],
+      "frontLengths": [0.22, 0.22],
+      "hindLengths": { "femurStand": 0.2, "femurFold": 0.18, "tibia": 0.22, "metatarsal": 0.14 },
+      "gait": { "mode": "bound", "boundCycleSec": 0.44, "boundHeight": 0.56, "boundPitchAmp": 0.36, "boundStride": 1.28, "boundSpineFlex": 0.16 },
+      "legRadii": { "frontUpper": [0.05, 0.04], "frontLower": [0.04, 0.03], "hindUpper": [0.08, 0.05], "hindMid": [0.05, 0.04], "hindLower": [0.04, 0.03], "paw": [0.05, 0.03, 0.04], "pawForwardOffset": 0.02, "blendK": 0.05 }
+    }
+  },
+  "geometry": { "parts": [ { "space": "body", "shape": "capsule", "op": "union", "a": { "joint": "hip" }, "b": { "joint": "chest" }, "r": 0.16 } ] },
+  "materials": { "slots": [ { "name": "primary", "isPrimary": true }, { "name": "ink", "isInk": true } ] },
+  "behavior": { "cruiseSpeed": [1.15, 1.55], "paceVariation": 0.25, "canPerch": true, "perchChance": 1.0, "maxPerchLift": 0.2 },
+  "variants": { "white": { "label": { "en": "White" }, "palettes": { "day": { "primary": [240, 238, 234] } } } }
+}"##;
+        let shore_json = r##"{
+  "schemaVersion": 1,
+  "id": "shore_smoke",
+  "label": { "en": "Shore Smoke" },
+  "space": {
+    "kind": "perspective_ground",
+    "horizonY": 0.34,
+    "floorBottomY": 0.92,
+    "perspPow": 1.08,
+    "water": { "mode": "front", "surfaceY": 0.57, "shoreZ": 0.44, "shoreWaveAmp": 0.02, "depthRange": [0.6, 0.9] },
+    "perches": [ { "id": "stump", "x": 0.4, "z": 0.32, "y": 0.46, "width": 0.08, "kinds": ["bird", "jump"] } ]
+  },
+  "themes": { "day": { "isDark": false, "background": "#e8eef2", "monoInk": [30, 34, 42] } },
+  "layers": [ { "type": "shoreline" } ]
+}"##;
+        let mut reg = CharacterRegistry::new();
+        register_animal_spec(&mut reg, Arc::new(parse_animal_spec(&parse_json(peng_json).unwrap()).unwrap()));
+        register_animal_spec(&mut reg, Arc::new(parse_animal_spec(&parse_json(rabbit_json).unwrap()).unwrap()));
+        let mut bg_reg = BackgroundRegistry::new();
+        register_background_spec(&mut bg_reg, Arc::new(parse_background_spec(&parse_json(shore_json).unwrap()).unwrap()));
+        let bg = bg_reg.create("shore_smoke", &BackgroundConfig::default()).unwrap();
+        let a0 = reg.create("peng", 0, &CastItem { species: "peng".into(), x: 0.5, z: 0.22, behavior: Some("sit".into()), ..Default::default() }).unwrap();
+        let a1 = reg.create("peng", 1, &CastItem { species: "peng".into(), x: 0.5, z: 0.78, behavior: Some("trot".into()), ..Default::default() }).unwrap();
+        let a2 = reg.create("bun", 2, &CastItem { species: "bun".into(), x: 0.38, z: 0.32, behavior: Some("trot".into()), ..Default::default() }).unwrap();
+        let mut engine = SceneEngine::new(bg, vec![a0, a1, a2], reg);
+        engine.step(0.05, 100, 32);
+        let p_land = engine.actors[0].as_any_mut().downcast_mut::<DataCharacterActor>().unwrap().compute_pose();
+        let p_water = engine.actors[1].as_any_mut().downcast_mut::<DataCharacterActor>().unwrap().compute_pose();
+        assert!(p_land.head.y > 0.65 && p_water.head.x > 0.25 && p_water.head.y < 0.55,
+            "expected upright peng on land (hy={}) and horizontal swim in water (hx={}, hy={})",
+            p_land.head.y, p_water.head.x, p_water.head.y);
+
+        // Bunny settles cleanly & shows spine flex across bound cycle
+        for _ in 0..10 {
+            engine.step(0.05, 100, 32);
+        }
+        let mut min_chest_x = 1e6_f64;
+        let mut max_chest_x = -1e6_f64;
+        for _ in 0..14 {
+            engine.step(0.05, 100, 32);
+            let b_pose = engine.actors[2].as_any_mut().downcast_mut::<DataCharacterActor>().unwrap().compute_pose();
+            min_chest_x = min_chest_x.min(b_pose.chest.x);
+            max_chest_x = max_chest_x.max(b_pose.chest.x);
+        }
+        assert!(max_chest_x - min_chest_x > 0.04, "expected spine flex during bound ({min_chest_x}..{max_chest_x})");
+
+        {
+            let bun = engine.actors[2].as_any_mut().downcast_mut::<DataCharacterActor>().unwrap();
+            bun.set_behavior_timed("sit", 5.0);
+        }
+        for _ in 0..25 {
+            engine.step(0.05, 100, 32);
+        }
+        let vp = crate::core::scene::Viewport::from_grid_and_env(100, 32);
+        let bounds = engine.actors[2].bounds(&vp, engine.background.space());
+        assert!(bounds.ground_y / vp.css_h < 0.50, "expected rabbit perched on stump (normY={})", bounds.ground_y / vp.css_h);
+    }
 }

@@ -27,16 +27,43 @@ export interface SceneLighting {
   themeBlend: ThemeBlendInfo;
 }
 
+export function depthForZ(z: number): number {
+  const clamped = Math.max(0, Math.min(1, z));
+  return 65 - clamped * 55;
+}
+
+export interface StagePerch {
+  id: string;
+  x: number;
+  z: number;
+  y: number;
+  width: number;
+  kinds: ReadonlyArray<"bird" | "jump" | "any">;
+}
+
+export interface WaterZoneInfo {
+  mode: "all" | "front";
+  surfaceY: number;
+  shoreZ: number;
+  shoreWaveAmp: number;
+  shoreWaveFreq?: number;
+  depthRange: readonly [number, number];
+}
+
 export interface SceneSpace {
   kind: string;
   horizonY: number;
   floorBottomY: number;
   perspectivePow: number;
+  waterZone?: WaterZoneInfo;
+  perches?: ReadonlyArray<StagePerch>;
   zToScreenY(z: number, cssH: number): number;
   screenYToZ(screenY: number, cssH: number): number;
   getZSlope(z: number): number;
   getDepthScale(z: number): number;
   getActorScalePx(cssW: number, cssH: number, z: number, size: number): number;
+  shoreZAt?(normX: number, time?: number): number;
+  isPointInWater?(normX: number, z: number, time?: number): boolean;
 }
 
 export const DEFAULT_YARD_TOP_Y = 0.45;
@@ -49,6 +76,8 @@ export interface PerspectiveGroundSpaceOptions {
   floorBottomY?: number;
   perspectivePow?: number;
   scaleRange?: readonly [number, number];
+  waterZone?: WaterZoneInfo;
+  perches?: ReadonlyArray<StagePerch>;
 }
 
 export function createPerspectiveGroundSpace(
@@ -61,12 +90,31 @@ export function createPerspectiveGroundSpace(
   const scaleMin = opts.scaleRange?.[0] ?? 0.42;
   const scaleMax = opts.scaleRange?.[1] ?? 1.2;
   const span = Math.max(0.05, floorBottomY - horizonY);
+  const waterZone = opts.waterZone;
+  const perches = opts.perches;
+
+  const computeShoreZ = (normX: number, time = 0): number => {
+    if (!waterZone) return 1.2;
+    if (waterZone.mode === "all") return 0;
+    const freq = waterZone.shoreWaveFreq ?? 1.0;
+    const w1 = Math.sin(normX * Math.PI * 1.45 * freq + 0.4 + time * 0.45) * waterZone.shoreWaveAmp;
+    const w2 = Math.cos(normX * Math.PI * 3.1 * freq - 0.6) * waterZone.shoreWaveAmp * 0.35;
+    return Math.max(0.12, Math.min(0.88, waterZone.shoreZ + w1 + w2));
+  };
 
   return {
     kind,
     horizonY,
     floorBottomY,
     perspectivePow,
+    waterZone,
+    perches,
+    shoreZAt: computeShoreZ,
+    isPointInWater(normX: number, z: number, time = 0): boolean {
+      if (!waterZone) return false;
+      if (waterZone.mode === "all") return true;
+      return z >= computeShoreZ(normX, time);
+    },
     zToScreenY(z: number, cssH: number): number {
       const cz = clamp(z, 0, 1);
       return cssH * (horizonY + Math.pow(cz, perspectivePow) * span);

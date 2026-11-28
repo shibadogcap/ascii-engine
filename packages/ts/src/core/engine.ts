@@ -27,6 +27,7 @@ import { createRng } from "./math";
 import { BallProp } from "./props";
 import {
   createPerspectiveGroundSpace,
+  depthForZ,
   type DayPhase,
   type FloatingParticle,
   type PointerState,
@@ -41,6 +42,71 @@ const DEFAULT_FONT =
 
 const CELL_ASPECT = 0.58;
 const MAX_QUERY_CAST = 6;
+
+function resolveActorsOverlap(
+  actors: ReadonlyArray<CharacterActor>,
+  dt: number,
+  viewport: ViewportMetrics,
+  space: SceneSpace,
+): void {
+  if (actors.length < 2 || viewport.cssW <= 0 || viewport.cssH <= 0) return;
+  const yardW = Math.max(1, viewport.cssW);
+  const yardH = Math.max(1, viewport.cssH * Math.max(0.05, space.floorBottomY - space.horizonY));
+  const pushRate = Math.min(1, dt * 3.0);
+
+  for (let i = 0; i < actors.length; i++) {
+    const a = actors[i];
+    if (a.ignoreOverlap) continue;
+    for (let j = i + 1; j < actors.length; j++) {
+      const b = actors[j];
+      if (b.ignoreOverlap) continue;
+
+      const ba = a.getBounds(viewport, space);
+      const bb = b.getBounds(viewport, space);
+      const cyA = ba.centerY ?? ba.groundY - ba.scalePx * 0.44;
+      const cyB = bb.centerY ?? bb.groundY - bb.scalePx * 0.44;
+      if (Math.abs(cyA - cyB) > (ba.scalePx + bb.scalePx) * 0.56) continue;
+
+      const avgZ = (a.z + b.z) * 0.5;
+      const zSlope = space.getZSlope(avgZ);
+      const dx = (b.x - a.x) * yardW;
+      const dz = ((b.z - a.z) * yardH * zSlope) / 0.8;
+      const dist = Math.hypot(dx, dz);
+      const minCenterDist = (ba.overlapRadiusPx + bb.overlapRadiusPx) * 0.68;
+
+      if (dist < minCenterDist) {
+        const nx = dist > 1e-3 ? dx / dist : 1;
+        const nz = dist > 1e-3 ? dz / dist : 0;
+        const depth = (minCenterDist - dist) * pushRate;
+
+        const spdA = a.speed ?? 0.5;
+        const spdB = b.speed ?? 0.5;
+        const aStill = spdA < 0.04;
+        const bStill = spdB < 0.04;
+        let wA = 0.5;
+        let wB = 0.5;
+        if (aStill && !bStill) {
+          wA = 0.08;
+          wB = 0.92;
+        } else if (bStill && !aStill) {
+          wA = 0.92;
+          wB = 0.08;
+        } else {
+          const sumS = spdA + spdB;
+          if (sumS > 0.08) {
+            wA = Math.max(0.2, Math.min(0.8, spdA / sumS));
+            wB = 1 - wA;
+          }
+        }
+
+        const shiftX = (nx * depth) / yardW;
+        const shiftZ = (nz * depth * 0.8) / (yardH * zSlope);
+        a.applyOverlapNudge?.(-shiftX * wA, -shiftZ * wA, viewport, space);
+        b.applyOverlapNudge?.(shiftX * wB, shiftZ * wB, viewport, space);
+      }
+    }
+  }
+}
 
 interface OutdoorLikeBackground extends SceneBackground {
   setTheme?(theme: ShibaTheme): void;
@@ -371,6 +437,7 @@ export class HeadlessScene {
           rng: this.rng,
         });
       }
+      resolveActorsOverlap(this.actors, dt, viewport, space);
       for (let i = this.particles.length - 1; i >= 0; i--) {
         const p = this.particles[i];
         p.life += dt;
@@ -399,7 +466,7 @@ export class HeadlessScene {
         style: this.charStyle,
         matcher: this.matcher,
         contrast: this.contrast,
-        laneDepthOffset: (sorted.length - i) * 5,
+        laneDepthOffset: depthForZ(sorted[i].z) + (sorted.length - i) * 0.02,
       });
     }
     for (const prop of this.props) {
@@ -1156,47 +1223,7 @@ export class SceneEngine implements SceneController {
   }
 
   private resolveActorOverlap(dt: number): void {
-    if (this.actors.length < 2 || this.cssW <= 0 || this.cssH <= 0) return;
-    const viewport = this.getViewport();
-    const space = this.background.getSpace();
-    const yardW = Math.max(1, this.cssW);
-    const yardH = Math.max(1, this.cssH * Math.max(0.05, space.floorBottomY - space.horizonY));
-    const pushRate = Math.min(1, dt * 8.5);
-
-    for (let i = 0; i < this.actors.length; i++) {
-      const a = this.actors[i];
-      if (a.ignoreOverlap) continue;
-      for (let j = i + 1; j < this.actors.length; j++) {
-        const b = this.actors[j];
-        if (b.ignoreOverlap) continue;
-
-        const ba = a.getBounds(viewport, space);
-        const bb = b.getBounds(viewport, space);
-        const cyA = ba.centerY ?? (ba.groundY - ba.scalePx * 0.44);
-        const cyB = bb.centerY ?? (bb.groundY - bb.scalePx * 0.44);
-        if (Math.abs(cyA - cyB) > (ba.scalePx + bb.scalePx) * 0.52) continue;
-
-        const avgZ = (a.z + b.z) * 0.5;
-        const zSlope = space.getZSlope(avgZ);
-
-        const dx = (b.x - a.x) * yardW;
-        const dz = ((b.z - a.z) * yardH * zSlope) / 0.8;
-        const dist = Math.hypot(dx, dz);
-        const minCenterDist = ba.overlapRadiusPx + bb.overlapRadiusPx;
-
-        if (dist < minCenterDist) {
-          const nx = dist > 1e-3 ? dx / dist : 1;
-          const nz = dist > 1e-3 ? dz / dist : 0;
-          const overlap = (minCenterDist - dist) * 0.5 * pushRate;
-
-          const shiftX = (nx * overlap) / yardW;
-          const shiftZ = (nz * overlap * 0.8) / (yardH * zSlope);
-
-          a.applyOverlapNudge?.(-shiftX, -shiftZ, viewport, space);
-          b.applyOverlapNudge?.(shiftX, shiftZ, viewport, space);
-        }
-      }
-    }
+    resolveActorsOverlap(this.actors, dt, this.getViewport(), this.background.getSpace());
   }
 
   private updateWorld(dt: number): void {
@@ -1288,7 +1315,7 @@ export class SceneEngine implements SceneController {
     const sorted = [...this.actors].sort((a, b) => a.z - b.z);
     for (let i = 0; i < sorted.length; i++) {
       const actor = sorted[i];
-      const laneDepthOffset = (sorted.length - i) * 5;
+      const laneDepthOffset = depthForZ(actor.z) + (sorted.length - i) * 0.02;
       actor.render({
         writeCell: this.grid.write,
         viewport,

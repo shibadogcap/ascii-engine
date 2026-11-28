@@ -6,9 +6,11 @@ import type {
 import { clamp, lerpRgb, parseColorCss, type RGB } from "../core/math";
 import {
   createPerspectiveGroundSpace,
+  depthForZ,
   type DayPhase,
   type SceneLighting,
   type SceneSpace,
+  type StagePerch,
 } from "../core/scene";
 import { sampleSculptGlyph } from "../core/shapeVectors";
 import {
@@ -308,12 +310,33 @@ export class DataSceneBackground implements SceneBackground {
   ) {
     this.spec = spec;
     this.id = spec.id;
+    const w = spec.space.water;
     this.space = createPerspectiveGroundSpace({
       kind: spec.space.kind,
       horizonY: spec.space.horizonY,
       floorBottomY: spec.space.floorBottomY,
       perspectivePow: spec.space.perspPow,
       scaleRange: spec.space.scaleRange,
+      waterZone: w
+        ? {
+            mode: w.mode,
+            surfaceY: w.surfaceY,
+            shoreZ: w.shoreZ ?? 0.44,
+            shoreWaveAmp: w.shoreWaveAmp ?? 0.04,
+            shoreWaveFreq: w.shoreWaveFreq,
+            depthRange: w.depthRange ?? [0.6, 0.9],
+          }
+        : undefined,
+      perches: spec.space.perches?.map(
+        (p): StagePerch => ({
+          id: p.id,
+          x: p.x,
+          z: p.z,
+          y: p.y,
+          width: p.width ?? 0.08,
+          kinds: p.kinds ?? ["any"],
+        }),
+      ),
     });
 
     const daySpec = spec.themes.day;
@@ -1093,6 +1116,203 @@ export class DataSceneBackground implements SceneBackground {
           break;
         }
 
+        case "tank_frame": {
+          const hoodBot = Math.max(2, Math.min(Math.floor(rows * 0.22), Math.round(rows * (layer.hoodHeightY ?? 0.14))));
+          const leftCol = Math.max(3, Math.round(cols * 0.08));
+          const rightCol = Math.min(cols - 4, Math.round(cols * 0.92));
+          const sandTop = Math.min(rows - 3, Math.max(hoodBot + 8, Math.round(rows * (layer.wallBottomY ?? 0.78))));
+          const vpCol = cols * 0.5;
+          const vpRow = Math.round((hoodBot + sandTop) * 0.48);
+
+          const frameCol = pal.monoMid;
+          const dimFrame = pal.monoMuted;
+          const lightBar = pal.celestial;
+          const beamCol = pal.celestialGlow;
+          const waterLine = lerpRgb(pal.celestial, pal.skyTop, 0.45);
+          const sandCol = pal.ground;
+          const rockFar = pal.accentFar;
+
+          // 1. Top light hood canopy & LED reflector bar
+          const lampL = leftCol + Math.max(3, Math.floor((rightCol - leftCol) * 0.2));
+          const lampR = rightCol - Math.max(3, Math.floor((rightCol - leftCol) * 0.2));
+          for (let r = 0; r < hoodBot - 1; r++) {
+            const tHood = (hoodBot - 1 - r) / Math.max(1, vpRow - hoodBot);
+            const hL = Math.round(leftCol + (leftCol - vpCol) * tHood);
+            const hR = Math.round(rightCol + (rightCol - vpCol) * tHood);
+            writeCell(hL, r, "\\", frameCol.r, frameCol.g, frameCol.b, 93.5);
+            writeCell(hR, r, "/", frameCol.r, frameCol.g, frameCol.b, 93.5);
+            for (let col = Math.max(0, hL + 1); col < Math.min(cols, hR); col++) {
+              if (r === hoodBot - 2 && col >= lampL && col <= lampR) {
+                writeCell(col, r, "=", lightBar.r, lightBar.g, lightBar.b, 92.5);
+              } else if (col % 4 === 0) {
+                writeCell(col, r, "-", dimFrame.r, dimFrame.g, dimFrame.b, 95.5);
+              }
+            }
+          }
+
+          // 2. Back glass frame seams (top bar, vertical rear posts, perspective corners, bottom seam)
+          for (let col = leftCol; col <= rightCol; col++) {
+            const topCh = col === leftCol || col === rightCol ? "+" : col >= lampL && col <= lampR ? "=" : "-";
+            const topCol = col >= lampL && col <= lampR && col !== leftCol && col !== rightCol ? lightBar : frameCol;
+            writeCell(col, hoodBot - 1, topCh, topCol.r, topCol.g, topCol.b, 93.0);
+            const botCh = col === leftCol || col === rightCol ? "+" : "-";
+            writeCell(col, sandTop, botCh, frameCol.r, frameCol.g, frameCol.b, 95.0);
+          }
+          for (let row = hoodBot; row < sandTop; row++) {
+            writeCell(leftCol, row, "|", frameCol.r, frameCol.g, frameCol.b, 93.5);
+            writeCell(rightCol, row, "|", frameCol.r, frameCol.g, frameCol.b, 93.5);
+          }
+          for (let row = sandTop + 1; row < rows; row++) {
+            const tBot = (row - sandTop) / Math.max(1, sandTop - vpRow);
+            const cL = Math.round(leftCol + (leftCol - vpCol) * tBot);
+            const cR = Math.round(rightCol + (rightCol - vpCol) * tBot);
+            writeCell(cL, row, "/", frameCol.r, frameCol.g, frameCol.b, 94.0);
+            writeCell(cR, row, "\\", frameCol.r, frameCol.g, frameCol.b, 94.0);
+          }
+
+          // 3. Multi-row animated water surface + meniscus across glass width
+          for (let col = 1; col < cols - 1; col++) {
+            const wOff = Math.round(Math.sin(col * 0.24 + elapsed * 1.8) * 0.58);
+            const sr = Math.max(hoodBot, Math.min(rows - 4, hoodBot + wOff));
+            const crestCh = (col + Math.floor(elapsed * 2.8)) % 3 === 0 ? "~" : "-";
+            writeCell(col, sr, crestCh, waterLine.r, waterLine.g, waterLine.b, 92.5);
+            if (sr + 1 < sandTop) {
+              const subCh = (col + Math.floor(elapsed * 2)) % 4 === 0 ? "~" : ".";
+              writeCell(col, sr + 1, subCh, pal.skyTop.r, pal.skyTop.g, pal.skyTop.b, 95.5);
+            }
+          }
+
+          // 4. Distant aquascape rock ridge silhouette behind water column
+          if (layer.rockSilhouette !== false) {
+            for (let col = leftCol + 2; col < rightCol - 1; col++) {
+              const nx = (col - leftCol) / Math.max(1, rightCol - leftCol);
+              const hump = Math.sin(nx * 5.2 + 0.4) * 1.6 + Math.cos(nx * 11.3 - 1.1) * 0.8 + 1.8;
+              const ridgeTop = Math.max(hoodBot + 3, sandTop - Math.max(1, Math.round(hump)));
+              for (let row = ridgeTop; row < sandTop; row++) {
+                const ch = row === ridgeTop ? (col % 3 === 0 ? "^" : "_") : (row + col) % 2 === 0 ? "." : ":";
+                writeCell(col, row, ch, rockFar.r, rockFar.g, rockFar.b, 96.4);
+              }
+            }
+          }
+
+          // 5. Dynamic slanted caustic light shafts from canopy
+          if (layer.causticRays !== false) {
+            const rayCount = layer.rayCount ?? 5;
+            for (let k = 0; k < rayCount; k++) {
+              const baseX = lampL + ((k + 0.5) / rayCount) * Math.max(6, lampR - lampL) + Math.sin(elapsed * 0.45 + k * 1.3) * 1.4;
+              const spanR = Math.max(3, sandTop - hoodBot - 2);
+              for (let dr = 1; dr < spanR; dr++) {
+                const c = Math.round(baseX + dr * 0.28);
+                if (c <= leftCol || c >= rightCol) continue;
+                const r = hoodBot + dr;
+                if (dr % 2 === 0) {
+                  writeCell(c, r, dr % 4 === 0 ? "/" : ":", beamCol.r, beamCol.g, beamCol.b, 97.6);
+                }
+              }
+            }
+          }
+
+          // 6. 1-point perspective sand bed & rolling caustic light mesh
+          for (let row = sandTop + 1; row < rows; row++) {
+            const dy = row - sandTop;
+            const perspExpand = 1 + dy / Math.max(2, sandTop - vpRow);
+            const edgeL = Math.round(leftCol + (leftCol - vpCol) * (dy / Math.max(1, sandTop - vpRow)));
+            const edgeR = Math.round(rightCol + (rightCol - vpCol) * (dy / Math.max(1, sandTop - vpRow)));
+            for (let col = Math.max(0, edgeL + 1); col < Math.min(cols, edgeR); col++) {
+              const u = (col - vpCol) / Math.max(6, ((rightCol - leftCol) * 0.5 * perspExpand) / 3.0);
+              const caustic = Math.sin(col * 0.34 + row * 0.68 - elapsed * 1.4) + Math.cos(col * 0.21 - row * 0.5 + elapsed * 1.1);
+              if (layer.causticBed !== false && caustic > 1.25) {
+                writeCell(col, row, caustic > 1.55 ? ":" : "'", beamCol.r, beamCol.g, beamCol.b, 95.8);
+              } else if (Math.abs(u - Math.round(u)) < 0.055 && row > sandTop + 1) {
+                writeCell(col, row, col < vpCol - 2 ? "/" : col > vpCol + 2 ? "\\" : "|", dimFrame.r, dimFrame.g, dimFrame.b, 97.4);
+              } else if (hashCell(col + 13, row * 3) > 0.89 && dy >= 2) {
+                writeCell(col, row, hashCell(col, row) > 0.96 ? "o" : ".", sandCol.r, sandCol.g, sandCol.b, 96.8);
+              } else if ((col + row * 2) % 6 === 0) {
+                writeCell(col, row, (col + row) % 4 === 0 ? "~" : ",", sandCol.r, sandCol.g, sandCol.b, 97.8);
+              }
+            }
+          }
+
+          // 7. Diagonal glass corner sheen highlights
+          if (layer.glassSheen !== false) {
+            for (let k = 0; k < 4; k++) {
+              writeCell(leftCol + 3 + k, hoodBot + 3 + k, "/", pal.celestial.r, pal.celestial.g, pal.celestial.b, 97.2);
+              writeCell(rightCol - 3 - k, hoodBot + 4 + k, "/", pal.celestial.r, pal.celestial.g, pal.celestial.b, 97.2);
+            }
+          }
+          break;
+        }
+
+        case "shoreline": {
+          const wz = this.space.waterZone;
+          const horizonRow = Math.max(2, Math.round(horizonY * rows));
+          const foam = layer.foamGlyphs ?? ["~", "-"];
+          const slopeRows = layer.bankSlopeRows ?? 2;
+          const wetSandCol = lerpRgb(pal.ground, pal.accentFar, 0.34);
+          const foamCol = lerpRgb(pal.celestial, pal.monoInk, pal.isDark ? 0.22 : 0.06);
+          const waterShallow = lerpRgb(pal.skyTop, pal.accentNear, 0.28);
+          const waterDeep = lerpRgb(pal.skyTop, pal.accentFar, 0.56);
+
+          for (let col = 0; col < cols; col++) {
+            const nx = col / Math.max(1, cols - 1);
+            const shoreZ = this.space.shoreZAt ? this.space.shoreZAt(nx, elapsed) : (wz?.shoreZ ?? 0.44);
+            const shoreRow = Math.max(horizonRow + 3, Math.min(rows - 5, Math.round(this.space.zToScreenY(shoreZ, rows))));
+
+            // Back sandy beach down to shoreline
+            for (let row = horizonRow; row < shoreRow; row++) {
+              const isWet = row >= shoreRow - slopeRows;
+              const sc = isWet ? wetSandCol : pal.ground;
+              const h = hashCell(col, row);
+              if (isWet) {
+                if ((col + row) % 3 === 0 || h > 0.72) {
+                  writeCell(col, row, h > 0.85 ? ":" : ",", sc.r, sc.g, sc.b, 94.2);
+                }
+              } else if (row === horizonRow) {
+                if (col % 4 === 0) writeCell(col, row, "-", sc.r, sc.g, sc.b, 95.6);
+              } else if (h > 0.91) {
+                writeCell(col, row, h > 0.965 ? "*" : "'", sc.r, sc.g, sc.b, 95.8);
+              } else if (h < 0.06) {
+                writeCell(col, row, ".", sc.r, sc.g, sc.b, 96.4);
+              }
+            }
+
+            // Dynamic foaming surf line
+            const crestCh = (col + Math.floor(elapsed * 3.0)) % 3 === 0 ? foam[0] : foam[1];
+            writeCell(col, shoreRow, crestCh, foamCol.r, foamCol.g, foamCol.b, 91.5);
+            if (shoreRow + 1 < rows && (col + Math.floor(elapsed * 2)) % 2 === 0) {
+              writeCell(col, shoreRow + 1, ".", waterShallow.r, waterShallow.g, waterShallow.b, 93.2);
+            }
+
+            // Foreground underwater cutaway (cooler water tint, light rays, ripples & sandy floor)
+            const waterSpan = Math.max(2, rows - 1 - shoreRow);
+            for (let row = shoreRow + 1; row < rows; row++) {
+              const wt = (row - shoreRow) / waterSpan;
+              const wc = lerpRgb(waterShallow, waterDeep, wt);
+              const caustic = Math.sin(col * 0.28 + row * 0.65 - elapsed * 1.5) + Math.cos(col * 0.19 - row * 0.45 + elapsed * 1.1);
+              if (row >= rows - 2) {
+                if (layer.causticBed !== false && caustic > 1.2) {
+                  writeCell(col, row, ":", pal.celestialGlow.r, pal.celestialGlow.g, pal.celestialGlow.b, 94.5);
+                } else if (hashCell(col + 11, row) > 0.72) {
+                  writeCell(col, row, hashCell(col, row) > 0.93 ? "o" : ".", pal.ground.r, pal.ground.g, pal.ground.b, 95.2);
+                } else {
+                  writeCell(col, row, "~", pal.ground.r, pal.ground.g, pal.ground.b, 96.2);
+                }
+              } else if (layer.ripples !== false && (row - shoreRow) % 3 === 1 && (col + row + Math.floor(elapsed * 2.2)) % 5 === 0) {
+                writeCell(col, row, "~", wc.r, wc.g, wc.b, 96.0);
+              } else if (!pal.isDark || theme === "sunset") {
+                if ((col - Math.round(row * 0.35) + 120) % 14 === 0 && row % 2 === 0) {
+                  writeCell(col, row, "/", pal.celestialGlow.r, pal.celestialGlow.g, pal.celestialGlow.b, 97.4);
+                } else if ((col + row * 3) % 7 === 0) {
+                  writeCell(col, row, ".", wc.r, wc.g, wc.b, 97.8);
+                }
+              } else if ((col + row * 3) % 7 === 0) {
+                writeCell(col, row, ".", wc.r, wc.g, wc.b, 97.8);
+              }
+            }
+          }
+          break;
+        }
+
         case "seaweed": {
           const botRow = Math.min(rows - 1, Math.round(rows * this.space.floorBottomY));
           const colRgb = resolveColorSlot(pal, layer.colorSlot ?? "accentNear");
@@ -1101,6 +1321,11 @@ export class DataSceneBackground implements SceneBackground {
             const baseCol = Math.round(st.x * cols);
             const hRows = Math.max(2, Math.round(st.height * rows));
             const glyphs = st.glyphs ?? ["(", ")"];
+            const strandDepth = st.foreground
+              ? (st.depth ?? 3.4)
+              : st.z !== undefined
+                ? depthForZ(st.z) + 2.8
+                : (st.depth ?? 91);
             for (let dr = 0; dr < hRows; dr++) {
               const row = botRow - dr;
               if (row < 1) break;
@@ -1109,7 +1334,7 @@ export class DataSceneBackground implements SceneBackground {
               );
               const off = Math.round(sway * (st.swayAmp ?? 1.2) * (dr / hRows));
               const ch = sway >= 0 ? glyphs[1] : glyphs[0];
-              writeCell(baseCol + off, row, ch, colRgb.r, colRgb.g, colRgb.b, 91);
+              writeCell(baseCol + off, row, ch, colRgb.r, colRgb.g, colRgb.b, strandDepth);
             }
           }
           break;
@@ -1628,7 +1853,11 @@ export class DataSceneBackground implements SceneBackground {
                 : item.anchor === "center"
                   ? rawRow - Math.floor(h * 0.5)
                   : rawRow - h;
-            const depth = item.depth ?? 86;
+            const depth = item.foreground
+              ? (item.depth ?? 3.2)
+              : item.z !== undefined
+                ? depthForZ(item.z) + 2.8
+                : (item.depth ?? 86);
             for (let r = 0; r < h; r++) {
               const line = item.lines[r];
               for (let c = 0; c < line.length; c++) {

@@ -65,6 +65,8 @@ pub struct PeerSnapshot {
     pub heading: f64,
     pub speed: f64,
     pub scale_px: f64,
+    pub center_y: f64,
+    pub active_perch_id: Option<String>,
     pub ignore_overlap: bool,
     pub is_visitor: bool,
     pub play_mode: PlayMode,
@@ -126,6 +128,9 @@ pub trait CharacterActor {
     fn set_visitor(&mut self, is_visitor: bool);
     fn play_mode(&self) -> PlayMode {
         PlayMode::None
+    }
+    fn active_perch_id(&self) -> Option<&str> {
+        None
     }
     fn ignore_overlap(&self) -> bool {
         false
