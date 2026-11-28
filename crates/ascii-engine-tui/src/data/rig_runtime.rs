@@ -157,7 +157,19 @@ impl DataCharacterActor {
             .unwrap_or_else(|| spec.collar.as_ref().is_some_and(|c| c.enabled_by_default));
 
         let behavior = normalize_behavior(&spec, item.behavior.as_deref());
-        let target_x = clamp(item.x + item.heading.cos() * 0.28, 0.16, 0.84);
+        let is_bound_spec = spec.locomotion == LocomotionKind::Quadruped
+            && spec
+                .rig
+                .quadruped
+                .as_ref()
+                .is_some_and(|q| q.gait.mode == QuadGaitMode::Bound);
+        let is_sprint_init =
+            behavior == "zoomies" || (is_bound_spec && (behavior == "hop" || behavior == "trot"));
+        let target_x = if is_sprint_init {
+            if item.x < 0.5 { 0.84 } else { 0.16 }
+        } else {
+            clamp(item.x + item.heading.cos() * 0.28, 0.16, 0.84)
+        };
         let target_z = clamp(item.z + item.heading.sin() * 0.24, 0.18, 0.84);
         let (c_min, c_max) = (spec.behavior.cruise_min, spec.behavior.cruise_max);
         let cruise_speed = c_min + rng() * (c_max - c_min).max(0.05);
@@ -538,7 +550,7 @@ impl DataCharacterActor {
             .as_ref()
             .map(|q| q.gait.mode)
             .unwrap_or(QuadGaitMode::Walk);
-        mode == QuadGaitMode::Bound || self.behavior == "hop"
+        mode == QuadGaitMode::Bound
     }
 
     fn should_use_suspension(&self, desired_speed: f64, heading_err: f64) -> (bool, bool) {
@@ -559,10 +571,10 @@ impl DataCharacterActor {
             .as_ref()
             .map(|q| (q.gait.mode, q.gait.gallop_threshold))
             .unwrap_or((QuadGaitMode::Walk, None));
-        if mode == QuadGaitMode::Bound || self.behavior == "hop" {
+        if mode == QuadGaitMode::Bound {
             return (true, true);
         }
-        if heading_err >= 1.75 {
+        if heading_err >= 1.15 {
             return (false, false);
         }
         if mode == QuadGaitMode::Gallop {
@@ -755,6 +767,35 @@ impl DataCharacterActor {
         let z_low = z_min.max(0.1);
         let z_high = z_max.min(0.9);
         let z_span = (z_high - z_low).max(0.05);
+
+        if self.behavior == "zoomies"
+            || (self.is_bound_mode() && (self.behavior == "hop" || self.behavior == "trot"))
+        {
+            let go_right = if (0.35..=0.65).contains(&self.x) {
+                self.heading.cos() >= 0.0
+            } else {
+                self.x <= 0.65
+            };
+            for attempt in 0..4 {
+                let tx = if (0.35..=0.65).contains(&self.x) {
+                    if go_right {
+                        0.72 + self.next_rand() * 0.14
+                    } else {
+                        0.14 + self.next_rand() * 0.14
+                    }
+                } else if go_right {
+                    0.7 + self.next_rand() * 0.16
+                } else {
+                    0.14 + self.next_rand() * 0.16
+                };
+                let tz = clamp(z_low + z_span * (0.28 + self.next_rand() * 0.44), z_low, z_high);
+                if !too_close_resting(tx, tz, &self.cached_peers, self.id) || attempt == 3 {
+                    self.target_x = tx;
+                    self.target_z = tz;
+                    return;
+                }
+            }
+        }
 
         if self.next_rand() < 0.48 {
             for attempt in 0..5 {
@@ -975,36 +1016,50 @@ impl DataCharacterActor {
             (0.0, 0.0)
         };
 
-        let (_cycle_sec, _height, _pitch_amp, susp_crouch, susp_lead_lag, susp_flight_duty, susp_crouch_end, susp_flight_end, susp_stride, susp_spine_flex) =
+        let (_cycle_sec, _height, _pitch_amp, susp_crouch, susp_lead_lag, _flight_duty, _crouch_end, _flight_end, susp_stride, susp_spine_flex) =
             self.resolve_suspension_params(self.hop_is_bound_style);
-        let crouch_drop = if self.hop_active && self.hop_cycle < susp_crouch_end {
-            ((self.hop_cycle / susp_crouch_end.max(0.02)) * std::f64::consts::FRAC_PI_2).sin()
-        } else {
-            0.0
-        };
-        let mut spine_flex = 0.0;
+        let mut hip_x_off = 0.0;
+        let mut hip_y_off = -self.run_blend * 0.025;
+        let mut chest_x_off = 0.0;
+        let mut chest_y_off = -self.run_blend * 0.025;
+        let mut head_x_off = self.run_blend * 0.03;
+        let mut head_y_off = -self.run_blend * 0.03;
+        let mut waist_arch_delta = 0.0;
         if self.hop_active {
-            let c_end = susp_crouch_end.max(0.02);
-            let f_end = susp_flight_end;
-            if self.hop_cycle < c_end {
-                spine_flex = -((self.hop_cycle / c_end) * std::f64::consts::FRAC_PI_2).sin();
-            } else if self.hop_cycle < f_end {
-                let ft = (self.hop_cycle - c_end) / susp_flight_duty.max(0.05);
-                spine_flex = (ft * std::f64::consts::PI).sin() * 1.15;
+            if self.hop_is_bound_style {
+                let ext = ((self.hop_cycle - 0.44) * std::f64::consts::TAU).cos();
+                let crouch_drop = if self.hop_cycle < 0.26 {
+                    ((self.hop_cycle / 0.26) * std::f64::consts::PI).sin()
+                } else {
+                    0.0
+                };
+                let flex_mag = (susp_spine_flex * 1.15).max(0.11);
+                hip_x_off = -ext * flex_mag * 0.55;
+                chest_x_off = ext * flex_mag * 0.62;
+                head_x_off += ext * flex_mag * 0.72;
+                hip_y_off -= crouch_drop * susp_crouch;
+                chest_y_off -= crouch_drop * susp_crouch * 0.55;
+                waist_arch_delta = -ext * flex_mag * 0.6;
             } else {
-                let lt = (self.hop_cycle - f_end) / (1.0 - f_end).max(0.02);
-                spine_flex = -((lt * std::f64::consts::FRAC_PI_2).sin()) * 0.75;
+                let phase_ang = (self.hop_cycle - 0.46) * std::f64::consts::TAU;
+                let ext = phase_ang.cos();
+                let rock = phase_ang.sin();
+                let flex_mag = (susp_spine_flex * 1.25).max(0.09);
+                hip_x_off = -ext * flex_mag * 0.68;
+                chest_x_off = ext * flex_mag * 0.72;
+                head_x_off += ext * flex_mag * 0.85;
+                hip_y_off = rock * 0.042 - self.run_blend * 0.032;
+                chest_y_off = -rock * 0.042 - self.run_blend * 0.032;
+                head_y_off = -rock * 0.014 - self.run_blend * 0.045;
+                waist_arch_delta = -ext * flex_mag * 0.65;
             }
         }
-        let flex_amt = spine_flex * susp_spine_flex;
-        let mut hip_x = sp.hip[0] - flex_amt * 0.45;
-        let mut hip_y = sp.hip[1] + bounce_hind - self.run_blend * 0.025 - crouch_drop * susp_crouch;
-        let mut chest_x = sp.chest[0] + flex_amt * 0.55;
-        let mut chest_y =
-            sp.chest[1] + bounce_front - self.run_blend * 0.025 - crouch_drop * susp_crouch * 0.7;
-        let mut head_x = sp.head[0] + self.run_blend * 0.03 + flex_amt * 0.75;
-        let mut head_y = sp.head[1] + bounce_front * 0.85 - self.run_blend * 0.03 + breath * sp.breath_amp
-            - crouch_drop * susp_crouch * 0.5;
+        let mut hip_x = sp.hip[0] + hip_x_off;
+        let mut hip_y = sp.hip[1] + bounce_hind + hip_y_off;
+        let mut chest_x = sp.chest[0] + chest_x_off;
+        let mut chest_y = sp.chest[1] + bounce_front + chest_y_off;
+        let mut head_x = sp.head[0] + head_x_off;
+        let mut head_y = sp.head[1] + bounce_front * 0.85 + head_y_off + breath * sp.breath_amp;
         let mut head_pitch = self.look_pitch + sp.base_head_pitch - self.run_blend * 0.04;
 
         let poses = &self.spec.rig.poses;
@@ -1098,8 +1153,7 @@ impl DataCharacterActor {
         let head = v3(head_x, head_y, head_z);
         let waist = v3(
             (hip_x + chest_x) * 0.5,
-            (hip_y + chest_y) * 0.5 + sp.waist_arch
-                - flex_amt * 0.35
+            (hip_y + chest_y) * 0.5 + sp.waist_arch + waist_arch_delta
                 - self.nap_blend * 0.01
                 - self.stretch_blend * 0.015
                 - self.stalk_blend * 0.02,
@@ -1163,43 +1217,65 @@ impl DataCharacterActor {
             let foot_local = |idx: usize, is_front: bool, z_sign: f64| -> V3 {
                 let f = feet[idx];
                 if self.hop_active {
-                    let t_leg = (self.hop_cycle + if z_sign < 0.0 { susp_lead_lag } else { 0.0 }) % 1.0;
-                    let c_end = susp_crouch_end.max(0.02);
-                    let f_end = susp_flight_end;
-                    let mid_flight = c_end + susp_flight_duty * 0.52;
                     let s = susp_stride;
                     let lx;
                     let mut ly = self.paw_y;
-                    if t_leg < c_end {
-                        let p = t_leg / c_end;
-                        lx = f.sock_x + lerp(0.02, if is_front { -0.05 * s } else { 0.11 * s }, p);
-                    } else if t_leg < mid_flight {
-                        let p = (t_leg - c_end) / (mid_flight - c_end).max(0.02);
-                        lx = f.sock_x
-                            + lerp(
-                                if is_front { -0.05 * s } else { 0.11 * s },
-                                if is_front { 0.21 * s } else { -0.21 * s },
-                                p,
-                            );
-                        ly = self.paw_y + lerp(0.02, if is_front { 0.12 } else { 0.075 }, p);
-                    } else if t_leg < f_end {
-                        let p = (t_leg - mid_flight) / (f_end - mid_flight).max(0.02);
-                        lx = f.sock_x
-                            + lerp(
-                                if is_front { 0.21 * s } else { -0.21 * s },
-                                if is_front { 0.21 * s } else { 0.11 * s },
-                                p,
-                            );
-                        ly = self.paw_y
-                            + lerp(
-                                if is_front { 0.12 } else { 0.075 },
-                                if is_front { 0.02 } else { 0.065 },
-                                p,
-                            );
+                    if self.hop_is_bound_style {
+                        let lag = susp_lead_lag;
+                        let strike_t = match idx {
+                            2 => 0.0,
+                            3 => lag * 0.5,
+                            0 => 0.62,
+                            _ => 0.62 + lag,
+                        };
+                        let t_leg = (self.hop_cycle - strike_t + 1.0) % 1.0;
+                        if !is_front {
+                            if t_leg < 0.28 {
+                                let p = t_leg / 0.28;
+                                lx = f.sock_x + lerp(0.22 * s, -0.22 * s, p);
+                            } else {
+                                let p = (t_leg - 0.28) / 0.72;
+                                if p < 0.42 {
+                                    let q = p / 0.42;
+                                    lx = f.sock_x + lerp(-0.22 * s, -0.24 * s, q);
+                                    ly = self.paw_y + lerp(0.03, 0.1, q);
+                                } else {
+                                    let q = (p - 0.42) / 0.58;
+                                    let sw = q * q * (3.0 - 2.0 * q);
+                                    lx = f.sock_x + lerp(-0.24 * s, 0.22 * s, sw);
+                                    ly = self.paw_y + ((1.0 - q) * std::f64::consts::PI * 0.85).sin() * 0.11;
+                                }
+                            }
+                        } else if t_leg < 0.3 {
+                            let p = t_leg / 0.3;
+                            lx = f.sock_x + lerp(0.24 * s, -0.08 * s, p);
+                        } else {
+                            let p = (t_leg - 0.3) / 0.7;
+                            let sw = p * p * (3.0 - 2.0 * p);
+                            lx = f.sock_x + lerp(-0.08 * s, 0.24 * s, sw);
+                            ly = self.paw_y + (p * std::f64::consts::PI).sin() * 0.14;
+                        }
                     } else {
-                        let p = (t_leg - f_end) / (1.0 - f_end).max(0.02);
-                        lx = f.sock_x + lerp(if is_front { 0.21 * s } else { 0.11 * s }, 0.02, p);
-                        ly = self.paw_y + lerp(0.015, 0.0, p);
+                        let lag = clamp(susp_lead_lag, 0.06, 0.18);
+                        let strike_t = match idx {
+                            2 => 0.0,
+                            3 => lag,
+                            1 => 0.48,
+                            _ => 0.48 + lag,
+                        };
+                        let t_leg = (self.hop_cycle - strike_t + 1.0) % 1.0;
+                        let stance_duty = 0.36;
+                        let fwd_reach = 0.28 * s;
+                        let back_push = if is_front { -0.26 * s } else { -0.25 * s };
+                        if t_leg < stance_duty {
+                            let p = t_leg / stance_duty;
+                            lx = f.sock_x + lerp(fwd_reach, back_push, p);
+                        } else {
+                            let p = (t_leg - stance_duty) / (1.0 - stance_duty);
+                            let sw = p * p * (3.0 - 2.0 * p);
+                            lx = f.sock_x + lerp(back_push, fwd_reach, sw);
+                            ly = self.paw_y + (p.powf(0.85) * std::f64::consts::PI).sin() * if is_front { 0.16 } else { 0.14 };
+                        }
                     }
                     return v3(lx + z_sign * 0.008, ly, f.sock_z);
                 }
@@ -1603,12 +1679,12 @@ impl CharacterActor for DataCharacterActor {
             && (mode == QuadGaitMode::Gallop || thr.is_some_and(|t| self.speed >= t));
         if moving_pose && (self.is_bound_mode() || gallop_snap) {
             self.hop_is_bound_style = self.is_bound_mode();
-            let (_c_sec, h, pitch_amp, _cr, _ll, f_duty, c_end, _f_end, _st, _sf) =
+            let (_c_sec, h, pitch_amp, _cr, _ll, _f_duty, _c_end, _f_end, _st, _sf) =
                 self.resolve_suspension_params(self.hop_is_bound_style);
             self.hop_active = true;
-            self.hop_cycle = c_end + f_duty * 0.3;
-            self.jump_offset = h * 0.86;
-            self.body_pitch = pitch_amp * 0.5;
+            self.hop_cycle = if self.hop_is_bound_style { 0.38 } else { 0.45 };
+            self.jump_offset = if self.hop_is_bound_style { h * 0.85 } else { h * 0.62 };
+            self.body_pitch = if self.hop_is_bound_style { pitch_amp * 0.25 } else { 0.03 };
         } else {
             self.hop_active = false;
             self.hop_is_bound_style = false;
@@ -2199,20 +2275,27 @@ impl CharacterActor for DataCharacterActor {
                 let dz_px = ((self.target_z - self.z) * yard_h * z_slope) / 0.8;
                 let dist_px = (dx_px * dx_px + dz_px * dz_px).sqrt();
                 if dist_px < scale_px * 0.42 {
-                    self.pick_next_behavior();
-                    if self.perch_phase == PerchPhase::None
-                        && (self.behavior == "trot"
-                            || self.behavior == "zoomies"
-                            || (self.behavior == "hop" && self.is_bound_mode()))
+                    if (self.behavior == "zoomies"
+                        || (self.is_bound_mode() && (self.behavior == "hop" || self.behavior == "trot")))
+                        && self.behavior_timer > 0.8
                     {
                         self.pick_wander_target();
+                    } else {
+                        self.pick_next_behavior();
+                        if self.perch_phase == PerchPhase::None
+                            && (self.behavior == "trot"
+                                || self.behavior == "zoomies"
+                                || (self.behavior == "hop" && self.is_bound_mode()))
+                        {
+                            self.pick_wander_target();
+                        }
                     }
                 } else {
                     desired_heading = dz_px.atan2(dx_px);
                     has_steer_goal = true;
                     let min_arrive = if self.behavior == "zoomies" {
                         0.85
-                    } else if self.behavior == "hop" && self.is_bound_mode() {
+                    } else if self.is_bound_mode() && (self.behavior == "hop" || self.behavior == "trot") {
                         0.72
                     } else {
                         0.34
@@ -2407,55 +2490,29 @@ impl CharacterActor for DataCharacterActor {
         }
 
         if bounding_now {
-            let (_cycle_sec, height, pitch_amp, _crouch, _lead_lag, flight_duty, crouch_end, flight_end, stride, _sf) =
-                self.resolve_suspension_params(is_bound_style);
             let prev_hop_active = self.hop_active;
             self.hop_active = true;
             self.hop_is_bound_style = is_bound_style;
-            if !prev_hop_active && !is_bound_style {
-                self.hop_cycle = crouch_end * 0.5;
+            if !prev_hop_active {
+                self.hop_cycle = if is_bound_style { 0.08 } else { 0.14 };
             }
-            let prev_cycle = self.hop_cycle;
-            let stride_len_bl = if is_bound_style { 1.45 } else { 1.75 } * stride;
-            let in_flight = self.hop_cycle >= crouch_end && self.hop_cycle < flight_end;
-            let phase_step = if in_flight {
-                (self.speed / stride_len_bl).max(0.35) * dt
-            } else {
-                (self.speed.max(0.22) / stride_len_bl) * dt
-            };
-            self.hop_cycle = (self.hop_cycle + phase_step) % 1.0;
-            if self.hop_cycle < crouch_end {
-                effective_desired_speed = desired_speed * if is_bound_style { 0.86 } else { 0.96 };
-                self.jump_offset = 0.0;
-                target_body_pitch = -pitch_amp * 0.3;
-            } else if self.hop_cycle < flight_end {
-                if prev_cycle < crouch_end {
-                    self.speed = self
-                        .speed
-                        .max(desired_speed * if is_bound_style { 1.48 } else { 1.18 });
+            let c = self.hop_cycle;
+            if is_bound_style {
+                if (0.16..0.28).contains(&c) {
+                    self.speed = self.speed.max(desired_speed * 1.32);
                 }
-                let ft = (self.hop_cycle - crouch_end) / flight_duty.max(0.05);
-                let hop_h = height
-                    * if self.behavior == "zoomies" {
-                        if is_bound_style { 1.24 } else { 1.12 }
-                    } else {
-                        1.0
-                    };
-                self.jump_offset = (ft * std::f64::consts::PI).sin() * hop_h;
-                effective_desired_speed = desired_speed
-                    * if is_bound_style {
-                        1.65 - 0.16 * ft
-                    } else {
-                        1.32 - 0.08 * ft
-                    };
-                target_body_pitch = (ft * std::f64::consts::PI).cos() * pitch_amp;
+                effective_desired_speed = if (0.16..0.58).contains(&c) {
+                    desired_speed * 1.42
+                } else {
+                    desired_speed * 0.92
+                };
+            } else if (0.02..0.34).contains(&c) {
+                self.speed = self.speed.max(desired_speed * 1.05);
+                effective_desired_speed = desired_speed * 1.18;
+            } else if (0.34..0.56).contains(&c) {
+                effective_desired_speed = desired_speed * 1.12;
             } else {
-                self.jump_offset = 0.0;
-                effective_desired_speed = desired_speed * if is_bound_style { 0.9 } else { 0.98 };
-                target_body_pitch = -pitch_amp * 0.28;
-                if prev_cycle < flight_end {
-                    self.snap_feet_under_body();
-                }
+                effective_desired_speed = desired_speed * 0.96;
             }
             self.jump_vel = 0.0;
         } else {
@@ -2611,6 +2668,48 @@ impl CharacterActor for DataCharacterActor {
             self.world_x += dx_bl;
             self.world_z += dz_bl;
             moved_bl = (dx_bl * dx_bl + dz_bl * dz_bl).sqrt();
+        }
+
+        if self.hop_active {
+            let (_c_sec, height, pitch_amp, _cr, _ll, _fd, _ce, _fe, stride, _sf) =
+                self.resolve_suspension_params(self.hop_is_bound_style);
+            let stride_len_bl = if self.hop_is_bound_style { 1.55 } else { 1.7 } * stride;
+            let in_air = self.jump_offset > 0.015;
+            let phase_step = if moved_bl > 0.001 {
+                moved_bl / stride_len_bl
+            } else if in_air {
+                0.65 * dt
+            } else {
+                0.0
+            };
+            self.hop_cycle = (self.hop_cycle + phase_step) % 1.0;
+            let t = self.hop_cycle;
+            if self.hop_is_bound_style {
+                if (0.26..0.62).contains(&t) {
+                    let ft = (t - 0.26) / 0.36;
+                    let hop_h = height * if self.behavior == "zoomies" { 1.15 } else { 1.0 };
+                    self.jump_offset = (ft * std::f64::consts::PI).sin() * hop_h;
+                    target_body_pitch = (ft * std::f64::consts::PI).cos() * pitch_amp;
+                } else if t < 0.26 {
+                    self.jump_offset = 0.0;
+                    target_body_pitch = pitch_amp * (0.25 + (t / 0.26) * 0.55);
+                } else {
+                    self.jump_offset = 0.0;
+                    target_body_pitch = -pitch_amp * 0.38 * (1.0 - (t - 0.62) / 0.38);
+                }
+            } else {
+                if (0.33..0.56).contains(&t) {
+                    let ext_ft = (t - 0.33) / 0.23;
+                    self.jump_offset = (ext_ft * std::f64::consts::PI).sin() * height * 0.65;
+                } else if t >= 0.87 {
+                    let gath_ft = (t - 0.87) / 0.13;
+                    self.jump_offset = (gath_ft * std::f64::consts::PI).sin() * height * 0.28;
+                } else {
+                    self.jump_offset = 0.0;
+                }
+                let rock = ((t - 0.46) * std::f64::consts::TAU).sin();
+                target_body_pitch = -rock * pitch_amp * 0.85;
+            }
         }
 
         if self.spec.locomotion == LocomotionKind::Swim {
@@ -2769,7 +2868,8 @@ impl CharacterActor for DataCharacterActor {
             }
         }
 
-        self.body_pitch = lerp(self.body_pitch, target_body_pitch, 1.0 - (-7.5 * dt).exp());
+        let pitch_rate = if self.hop_active { 14.0 } else { 7.5 };
+        self.body_pitch = lerp(self.body_pitch, target_body_pitch, 1.0 - (-pitch_rate * dt).exp());
         self.bank_roll = lerp(self.bank_roll, target_bank_roll, 1.0 - (-6.0 * dt).exp());
 
         let curvature = if self.speed > 0.1 {

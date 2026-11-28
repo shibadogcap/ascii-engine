@@ -159,7 +159,16 @@ export class DataCharacterActor implements CharacterActor {
 
     const facing = item.facing ?? 1;
     this.heading = facing === 1 ? 0.22 : Math.PI - 0.22;
-    this.targetX = clamp(this.x + Math.cos(this.heading) * 0.28, 0.16, 0.84);
+    const isBoundSpec =
+      spec.locomotion === "quadruped" && spec.rig.quadruped?.gait?.mode === "bound";
+    const isSprintInit =
+      this.behavior === "zoomies" ||
+      (isBoundSpec && (this.behavior === "hop" || this.behavior === "trot"));
+    this.targetX = isSprintInit
+      ? this.x < 0.5
+        ? 0.84
+        : 0.16
+      : clamp(this.x + Math.cos(this.heading) * 0.28, 0.16, 0.84);
     this.targetZ = clamp(this.z + Math.sin(this.heading) * 0.24, 0.18, 0.84);
 
     const [cMin, cMax] = spec.behavior?.cruiseSpeed ?? [0.55, 0.83];
@@ -286,7 +295,7 @@ export class DataCharacterActor implements CharacterActor {
 
   private isBoundMode(): boolean {
     if (this.spec.locomotion !== "quadruped") return false;
-    return this.gaitParams?.mode === "bound" || this.behavior === "hop";
+    return this.gaitParams?.mode === "bound";
   }
 
   private shouldUseSuspension(
@@ -303,10 +312,10 @@ export class DataCharacterActor implements CharacterActor {
       this.social.playMode === "flee";
     if (!moving) return { active: false, isBoundStyle: false };
     const mode = this.gaitParams?.mode ?? "walk";
-    if (mode === "bound" || this.behavior === "hop") {
+    if (mode === "bound") {
       return { active: true, isBoundStyle: true };
     }
-    if (headingErr >= 1.75) {
+    if (headingErr >= 1.15) {
       return { active: false, isBoundStyle: false };
     }
     if (mode === "gallop") {
@@ -485,9 +494,9 @@ export class DataCharacterActor implements CharacterActor {
       this.hopIsBoundStyle = this.isBoundMode();
       const suspP = this.resolveSuspensionParams(this.hopIsBoundStyle);
       this.hopActive = true;
-      this.hopCycle = suspP.crouchEnd + suspP.flightDuty * 0.3;
-      this.jumpOffset = suspP.height * 0.86;
-      this.bodyPitch = suspP.pitchAmp * 0.5;
+      this.hopCycle = this.hopIsBoundStyle ? 0.38 : 0.45;
+      this.jumpOffset = this.hopIsBoundStyle ? suspP.height * 0.85 : suspP.height * 0.62;
+      this.bodyPitch = this.hopIsBoundStyle ? suspP.pitchAmp * 0.25 : 0.03;
     } else {
       this.hopActive = false;
       this.hopIsBoundStyle = false;
@@ -688,6 +697,30 @@ export class DataCharacterActor implements CharacterActor {
     const zLow = Math.max(0.1, zMin);
     const zHigh = Math.min(0.9, zMax);
     const zSpan = Math.max(0.05, zHigh - zLow);
+
+    if (
+      this.behavior === "zoomies" ||
+      (this.isBoundMode() && (this.behavior === "hop" || this.behavior === "trot"))
+    ) {
+      const goRight =
+        this.x >= 0.35 && this.x <= 0.65 ? Math.cos(this.heading) >= 0 : this.x <= 0.65;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const tx =
+          this.x >= 0.35 && this.x <= 0.65
+            ? goRight
+              ? 0.72 + this.rng() * 0.14
+              : 0.14 + this.rng() * 0.14
+            : goRight
+              ? 0.7 + this.rng() * 0.16
+              : 0.14 + this.rng() * 0.16;
+        const tz = clamp(zLow + zSpan * (0.28 + this.rng() * 0.44), zLow, zHigh);
+        if (!tooCloseToRestingPeer(tx, tz) || attempt === 3) {
+          this.targetX = tx;
+          this.targetZ = tz;
+          return;
+        }
+      }
+    }
 
     // Regularly pick across front/back depth bands so creatures roam in 3D instead of a flat line.
     if (this.rng() < 0.48) {
@@ -1209,14 +1242,22 @@ export class DataCharacterActor implements CharacterActor {
         const dzPx = ((this.targetZ - this.z) * yardH * zSlope) / 0.8;
         const distPx = Math.hypot(dxPx, dzPx);
         if (distPx < scalePx * 0.42) {
-          this.pickNextBehavior();
           if (
-            this.perchPhase === "none" &&
-            (this.behavior === "trot" ||
-              this.behavior === "zoomies" ||
-              (this.behavior === "hop" && this.isBoundMode()))
+            (this.behavior === "zoomies" ||
+              (this.isBoundMode() && (this.behavior === "hop" || this.behavior === "trot"))) &&
+            this.behaviorTimer > 0.8
           ) {
             this.pickWanderTarget();
+          } else {
+            this.pickNextBehavior();
+            if (
+              this.perchPhase === "none" &&
+              (this.behavior === "trot" ||
+                this.behavior === "zoomies" ||
+                (this.behavior === "hop" && this.isBoundMode()))
+            ) {
+              this.pickWanderTarget();
+            }
           }
         } else {
           desiredHeading = Math.atan2(dzPx, dxPx);
@@ -1224,7 +1265,7 @@ export class DataCharacterActor implements CharacterActor {
           const minArrive =
             this.behavior === "zoomies"
               ? 0.85
-              : this.behavior === "hop" && this.isBoundMode()
+              : this.isBoundMode() && (this.behavior === "hop" || this.behavior === "trot")
                 ? 0.72
                 : 0.34;
           const arrive = clamp(distPx / (scalePx * 1.35), minArrive, 1.0);
@@ -1447,59 +1488,27 @@ export class DataCharacterActor implements CharacterActor {
     }
 
     if (susp.active) {
-      const suspP = this.resolveSuspensionParams(susp.isBoundStyle);
       const prevHopActive = this.hopActive;
       this.hopActive = true;
       this.hopIsBoundStyle = susp.isBoundStyle;
-      if (!prevHopActive && !susp.isBoundStyle) {
-        this.hopCycle = suspP.crouchEnd * 0.5;
+      if (!prevHopActive) {
+        this.hopCycle = susp.isBoundStyle ? 0.08 : 0.14;
       }
-      const prevCycle = this.hopCycle;
-      const strideLenBL = (susp.isBoundStyle ? 1.45 : 1.75) * suspP.stride;
-      const inFlightPhase =
-        this.hopCycle >= suspP.crouchEnd && this.hopCycle < suspP.flightEnd;
-      const phaseStep = inFlightPhase
-        ? Math.max(this.speed / strideLenBL, 0.35) * dt
-        : (Math.max(0.22, this.speed) / strideLenBL) * dt;
-      this.hopCycle = (this.hopCycle + phaseStep) % 1;
-      if (this.hopCycle < suspP.crouchEnd) {
-        effectiveDesiredSpeed = desiredSpeed * (susp.isBoundStyle ? 0.86 : 0.96);
-        this.jumpOffset = 0;
-        targetBodyPitch = -suspP.pitchAmp * 0.3;
-      } else if (this.hopCycle < suspP.flightEnd) {
-        if (prevCycle < suspP.crouchEnd) {
-          this.speed = Math.max(
-            this.speed,
-            desiredSpeed * (susp.isBoundStyle ? 1.48 : 1.18),
-          );
+      const c = this.hopCycle;
+      if (susp.isBoundStyle) {
+        if (c >= 0.16 && c < 0.28) {
+          this.speed = Math.max(this.speed, desiredSpeed * 1.32);
         }
-        const ft = (this.hopCycle - suspP.crouchEnd) / Math.max(0.05, suspP.flightDuty);
-        const hopH =
-          suspP.height *
-          (this.behavior === "zoomies" ? (susp.isBoundStyle ? 1.24 : 1.12) : 1.0);
-        this.jumpOffset = Math.sin(ft * Math.PI) * hopH;
         effectiveDesiredSpeed =
-          desiredSpeed * (susp.isBoundStyle ? 1.65 - 0.16 * ft : 1.32 - 0.08 * ft);
-        targetBodyPitch = Math.cos(ft * Math.PI) * suspP.pitchAmp;
+          c >= 0.16 && c < 0.58 ? desiredSpeed * 1.42 : desiredSpeed * 0.92;
       } else {
-        this.jumpOffset = 0;
-        effectiveDesiredSpeed = desiredSpeed * (susp.isBoundStyle ? 0.9 : 0.98);
-        targetBodyPitch = -suspP.pitchAmp * 0.28;
-        if (prevCycle < suspP.flightEnd && this.feet) {
-          this.snapFeetUnderBody();
-          if (this.rng() < 0.55) {
-            particles.push({
-              x: screenX - Math.cos(this.heading) * scalePx * 0.18,
-              y: groundY - 2,
-              vx: -Math.cos(this.heading) * (8 + this.rng() * 6),
-              vy: -5 - this.rng() * 4,
-              life: 0,
-              maxLife: 0.36,
-              glyph: ".",
-              subtle: true,
-              kind: "dust",
-            });
-          }
+        if (c >= 0.02 && c < 0.34) {
+          this.speed = Math.max(this.speed, desiredSpeed * 1.05);
+          effectiveDesiredSpeed = desiredSpeed * 1.18;
+        } else if (c >= 0.34 && c < 0.56) {
+          effectiveDesiredSpeed = desiredSpeed * 1.12;
+        } else {
+          effectiveDesiredSpeed = desiredSpeed * 0.96;
         }
       }
       this.jumpVel = 0;
@@ -1579,6 +1588,71 @@ export class DataCharacterActor implements CharacterActor {
         space,
         scalePx,
       );
+    }
+
+    if (this.hopActive) {
+      const suspP = this.resolveSuspensionParams(this.hopIsBoundStyle);
+      const prevCycle = this.hopCycle;
+      const strideLenBL = (this.hopIsBoundStyle ? 1.55 : 1.7) * suspP.stride;
+      const inAir = this.jumpOffset > 0.015;
+      const phaseStep =
+        movedBL > 0.001 ? movedBL / strideLenBL : inAir ? 0.65 * dt : 0;
+      this.hopCycle = (this.hopCycle + phaseStep) % 1;
+      const t = this.hopCycle;
+      if (this.hopIsBoundStyle) {
+        if (t >= 0.26 && t < 0.62) {
+          const ft = (t - 0.26) / 0.36;
+          const hopH = suspP.height * (this.behavior === "zoomies" ? 1.15 : 1.0);
+          this.jumpOffset = Math.sin(ft * Math.PI) * hopH;
+          targetBodyPitch = Math.cos(ft * Math.PI) * suspP.pitchAmp;
+        } else if (t < 0.26) {
+          this.jumpOffset = 0;
+          targetBodyPitch = suspP.pitchAmp * (0.25 + (t / 0.26) * 0.55);
+        } else {
+          this.jumpOffset = 0;
+          targetBodyPitch = -suspP.pitchAmp * 0.38 * (1 - (t - 0.62) / 0.38);
+          if (prevCycle < 0.62 && prevCycle >= 0.26 && this.rng() < 0.55) {
+            particles.push({
+              x: screenX - Math.cos(this.heading) * scalePx * 0.18,
+              y: groundY - 2,
+              vx: -Math.cos(this.heading) * (8 + this.rng() * 6),
+              vy: -5 - this.rng() * 4,
+              life: 0,
+              maxLife: 0.36,
+              glyph: ".",
+              subtle: true,
+              kind: "dust",
+            });
+          }
+        }
+      } else {
+        if (t >= 0.33 && t < 0.56) {
+          const extFt = (t - 0.33) / 0.23;
+          this.jumpOffset = Math.sin(extFt * Math.PI) * suspP.height * 0.65;
+        } else if (t >= 0.87) {
+          const gathFt = (t - 0.87) / 0.13;
+          this.jumpOffset = Math.sin(gathFt * Math.PI) * suspP.height * 0.28;
+        } else {
+          this.jumpOffset = 0;
+        }
+        const rock = Math.sin((t - 0.46) * Math.PI * 2);
+        targetBodyPitch = -rock * suspP.pitchAmp * 0.85;
+        const hitDust =
+          (prevCycle < 0.32 && t >= 0.32) || (prevCycle < 0.52 && t >= 0.52);
+        if (hitDust && this.rng() < 0.45) {
+          particles.push({
+            x: screenX - Math.cos(this.heading) * scalePx * 0.22,
+            y: groundY - 2,
+            vx: -Math.cos(this.heading) * (10 + this.rng() * 7),
+            vy: -4 - this.rng() * 4,
+            life: 0,
+            maxLife: 0.36,
+            glyph: ".",
+            subtle: true,
+            kind: "dust",
+          });
+        }
+      }
     }
 
     const swimSpec = this.spec.rig.swim;
@@ -1718,7 +1792,8 @@ export class DataCharacterActor implements CharacterActor {
       }
     }
 
-    this.bodyPitch = lerp(this.bodyPitch, targetBodyPitch, 1 - Math.exp(-7.5 * dt));
+    const pitchRate = this.hopActive ? 14.0 : 7.5;
+    this.bodyPitch = lerp(this.bodyPitch, targetBodyPitch, 1 - Math.exp(-pitchRate * dt));
     this.bankRoll = lerp(this.bankRoll, targetBankRoll, 1 - Math.exp(-6.0 * dt));
 
     if (this.feet && this.gaitParams) {
@@ -1884,36 +1959,45 @@ export class DataCharacterActor implements CharacterActor {
     }
 
     const suspP = this.resolveSuspensionParams(this.hopIsBoundStyle);
-    const crouchDrop =
-      this.hopActive && this.hopCycle < suspP.crouchEnd
-        ? Math.sin((this.hopCycle / Math.max(0.02, suspP.crouchEnd)) * Math.PI * 0.5)
-        : 0;
-    let spineFlex = 0;
+    let hipXOffset = 0;
+    let hipYOffset = -this.runBlend * 0.025;
+    let chestXOffset = 0;
+    let chestYOffset = -this.runBlend * 0.025;
+    let headXOffset = this.runBlend * 0.03;
+    let headYOffset = -this.runBlend * 0.03;
+    let waistArchDelta = 0;
     if (this.hopActive) {
-      const cEnd = Math.max(0.02, suspP.crouchEnd);
-      const fEnd = suspP.flightEnd;
-      if (this.hopCycle < cEnd) {
-        spineFlex = -Math.sin((this.hopCycle / cEnd) * Math.PI * 0.5);
-      } else if (this.hopCycle < fEnd) {
-        const ft = (this.hopCycle - cEnd) / Math.max(0.05, suspP.flightDuty);
-        spineFlex = Math.sin(ft * Math.PI) * 1.15;
+      if (this.hopIsBoundStyle) {
+        const ext = Math.cos((this.hopCycle - 0.44) * Math.PI * 2);
+        const crouchDrop =
+          this.hopCycle < 0.26 ? Math.sin((this.hopCycle / 0.26) * Math.PI) : 0;
+        const flexMag = Math.max(0.11, suspP.spineFlex * 1.15);
+        hipXOffset = -ext * flexMag * 0.55;
+        chestXOffset = ext * flexMag * 0.62;
+        headXOffset += ext * flexMag * 0.72;
+        hipYOffset -= crouchDrop * suspP.crouch;
+        chestYOffset -= crouchDrop * suspP.crouch * 0.55;
+        waistArchDelta = -ext * flexMag * 0.6;
       } else {
-        const lt = (this.hopCycle - fEnd) / Math.max(0.02, 1 - fEnd);
-        spineFlex = -Math.sin(lt * Math.PI * 0.5) * 0.75;
+        const phaseAng = (this.hopCycle - 0.46) * Math.PI * 2;
+        const ext = Math.cos(phaseAng);
+        const rock = Math.sin(phaseAng);
+        const flexMag = Math.max(0.09, suspP.spineFlex * 1.25);
+        hipXOffset = -ext * flexMag * 0.68;
+        chestXOffset = ext * flexMag * 0.72;
+        headXOffset += ext * flexMag * 0.85;
+        hipYOffset = rock * 0.042 - this.runBlend * 0.032;
+        chestYOffset = -rock * 0.042 - this.runBlend * 0.032;
+        headYOffset = -rock * 0.014 - this.runBlend * 0.045;
+        waistArchDelta = -ext * flexMag * 0.65;
       }
     }
-    const flexAmt = spineFlex * suspP.spineFlex;
-    let hipX = spineSpec.hip[0] - flexAmt * 0.45;
-    let hipY = spineSpec.hip[1] + bounceHind - this.runBlend * 0.025 - crouchDrop * suspP.crouch;
-    let chestX = spineSpec.chest[0] + flexAmt * 0.55;
-    let chestY = spineSpec.chest[1] + bounceFront - this.runBlend * 0.025 - crouchDrop * suspP.crouch * 0.7;
-    let headX = spineSpec.head[0] + this.runBlend * 0.03 + flexAmt * 0.75;
-    let headY =
-      spineSpec.head[1] +
-      bounceFront * 0.85 -
-      this.runBlend * 0.03 +
-      breath * bAmp -
-      crouchDrop * suspP.crouch * 0.5;
+    let hipX = spineSpec.hip[0] + hipXOffset;
+    let hipY = spineSpec.hip[1] + bounceHind + hipYOffset;
+    let chestX = spineSpec.chest[0] + chestXOffset;
+    let chestY = spineSpec.chest[1] + bounceFront + chestYOffset;
+    let headX = spineSpec.head[0] + headXOffset;
+    let headY = spineSpec.head[1] + bounceFront * 0.85 + headYOffset + breath * bAmp;
     let headPitch = this.lookPitch + (spineSpec.baseHeadPitch ?? 0.03) - this.runBlend * 0.04;
 
     const poses = this.spec.rig.poses;
@@ -1991,8 +2075,8 @@ export class DataCharacterActor implements CharacterActor {
       x: (hipX + chestX) * 0.5,
       y:
         (hipY + chestY) * 0.5 +
-        (spineSpec.waistArch ?? 0.014) -
-        flexAmt * 0.35 -
+        (spineSpec.waistArch ?? 0.014) +
+        waistArchDelta -
         this.napBlend * 0.01 -
         this.stretchBlend * 0.015 -
         this.stalkBlend * 0.02,
@@ -2057,29 +2141,61 @@ export class DataCharacterActor implements CharacterActor {
       const footLocal = (idx: number, isFront: boolean, zSign: 1 | -1): Vec3 => {
         const f = this.feet![idx];
         if (this.hopActive) {
-          const tLeg = (this.hopCycle + (zSign < 0 ? suspP.leadLag : 0)) % 1;
-          const cEnd = Math.max(0.02, suspP.crouchEnd);
-          const fEnd = suspP.flightEnd;
-          const midFlight = cEnd + suspP.flightDuty * 0.52;
           const s = suspP.stride;
           let lx = f.sockX;
           let ly = this.pawY;
-          if (tLeg < cEnd) {
-            const p = tLeg / cEnd;
-            lx = f.sockX + lerp(0.02, isFront ? -0.05 * s : 0.11 * s, p);
-            ly = this.pawY;
-          } else if (tLeg < midFlight) {
-            const p = (tLeg - cEnd) / Math.max(0.02, midFlight - cEnd);
-            lx = f.sockX + lerp(isFront ? -0.05 * s : 0.11 * s, isFront ? 0.21 * s : -0.21 * s, p);
-            ly = this.pawY + lerp(0.02, isFront ? 0.12 : 0.075, p);
-          } else if (tLeg < fEnd) {
-            const p = (tLeg - midFlight) / Math.max(0.02, fEnd - midFlight);
-            lx = f.sockX + lerp(isFront ? 0.21 * s : -0.21 * s, isFront ? 0.21 * s : 0.11 * s, p);
-            ly = this.pawY + lerp(isFront ? 0.12 : 0.075, isFront ? 0.02 : 0.065, p);
+          if (this.hopIsBoundStyle) {
+            const lag = suspP.leadLag;
+            const strikeT =
+              idx === 2 ? 0 : idx === 3 ? lag * 0.5 : idx === 0 ? 0.62 : 0.62 + lag;
+            const tLeg = (this.hopCycle - strikeT + 1) % 1;
+            if (!isFront) {
+              if (tLeg < 0.28) {
+                const p = tLeg / 0.28;
+                lx = f.sockX + lerp(0.22 * s, -0.22 * s, p);
+              } else {
+                const p = (tLeg - 0.28) / 0.72;
+                if (p < 0.42) {
+                  const q = p / 0.42;
+                  lx = f.sockX + lerp(-0.22 * s, -0.24 * s, q);
+                  ly = this.pawY + lerp(0.03, 0.1, q);
+                } else {
+                  const q = (p - 0.42) / 0.58;
+                  const sw = q * q * (3 - 2 * q);
+                  lx = f.sockX + lerp(-0.24 * s, 0.22 * s, sw);
+                  ly = this.pawY + Math.sin((1 - q) * Math.PI * 0.85) * 0.11;
+                }
+              }
+            } else {
+              if (tLeg < 0.3) {
+                const p = tLeg / 0.3;
+                lx = f.sockX + lerp(0.24 * s, -0.08 * s, p);
+              } else {
+                const p = (tLeg - 0.3) / 0.7;
+                const sw = p * p * (3 - 2 * p);
+                lx = f.sockX + lerp(-0.08 * s, 0.24 * s, sw);
+                ly = this.pawY + Math.sin(p * Math.PI) * 0.14;
+              }
+            }
           } else {
-            const p = (tLeg - fEnd) / Math.max(0.02, 1 - fEnd);
-            lx = f.sockX + lerp(isFront ? 0.21 * s : 0.11 * s, 0.02, p);
-            ly = this.pawY + lerp(0.015, 0, p);
+            const lag = clamp(suspP.leadLag, 0.06, 0.18);
+            const strikeT =
+              idx === 2 ? 0 : idx === 3 ? lag : idx === 1 ? 0.48 : 0.48 + lag;
+            const tLeg = (this.hopCycle - strikeT + 1) % 1;
+            const stanceDuty = 0.36;
+            const fwdReach = 0.28 * s;
+            const backPush = isFront ? -0.26 * s : -0.25 * s;
+            if (tLeg < stanceDuty) {
+              const p = tLeg / stanceDuty;
+              lx = f.sockX + lerp(fwdReach, backPush, p);
+            } else {
+              const p = (tLeg - stanceDuty) / (1 - stanceDuty);
+              const sw = p * p * (3 - 2 * p);
+              lx = f.sockX + lerp(backPush, fwdReach, sw);
+              ly =
+                this.pawY +
+                Math.sin(Math.pow(p, 0.85) * Math.PI) * (isFront ? 0.16 : 0.14);
+            }
           }
           return { x: lx + zSign * 0.008, y: ly, z: f.sockZ };
         }

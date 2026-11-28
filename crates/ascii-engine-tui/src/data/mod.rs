@@ -459,7 +459,7 @@ mod tests {
         let mut max_pitch = -10.0_f64;
         let mut min_pitch = 10.0_f64;
         let mut max_paw_asym = 0.0_f64;
-        for _ in 0..24 {
+        for _ in 0..60 {
             engine.step(0.05, 100, 32);
             let da = engine.actors[0].as_any_mut().downcast_ref::<DataCharacterActor>().unwrap();
             let (_hop, jump, _, _, _) = da.debug_motion_state();
@@ -494,7 +494,9 @@ mod tests {
         let mut gallop_seen = false;
         let mut gallop_max_jump = 0.0_f64;
         let mut gallop_max_asym = 0.0_f64;
-        for _ in 0..24 {
+        let mut gallop_max_span = 0.0_f64;
+        let mut gallop_min_span = 9.0_f64;
+        for _ in 0..45 {
             engine.step(0.05, 100, 32);
             let da = engine.actors[0].as_any_mut().downcast_ref::<DataCharacterActor>().unwrap();
             let (hop, jump, _, _, _) = da.debug_motion_state();
@@ -506,9 +508,15 @@ mod tests {
             if let (Some(fr), Some(fl)) = (pose.front_right, pose.front_left) {
                 gallop_max_asym = gallop_max_asym.max((fr.paw.x - fl.paw.x).abs());
             }
+            if let (Some(fr), Some(hr)) = (pose.front_right, pose.hind_right) {
+                let span = fr.paw.x - hr.paw.x;
+                gallop_max_span = gallop_max_span.max(span);
+                gallop_min_span = gallop_min_span.min(span);
+            }
         }
         assert!(gallop_seen && gallop_max_jump > 0.12, "expected gallop transition in zoomies (jump={gallop_max_jump})");
         assert!(gallop_max_asym > 0.025, "expected asymmetric leading/trailing paws in gallop, got {gallop_max_asym}");
+        assert!(gallop_max_span > 0.75 && gallop_min_span < 0.38, "expected rotary gallop extension ({gallop_max_span}) and collection ({gallop_min_span})");
     }
 
     #[test]
