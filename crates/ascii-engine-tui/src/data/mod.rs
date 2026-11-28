@@ -120,11 +120,6 @@ pub fn load_zoo_directory(
     if !dir.is_dir() {
         return Err(format!("zoo path is not a directory: {}", dir.display()));
     }
-    let pack_path = dir.join("dist").join("zoo-pack.json");
-    if pack_path.is_file() {
-        let raw = read_limited_json_file(&pack_path)?;
-        return register_zoo_pack(bg_reg, char_reg, &raw);
-    }
 
     let mut anim_ids = Vec::new();
     let mut bg_ids = Vec::new();
@@ -153,10 +148,21 @@ pub fn load_zoo_directory(
         }
     }
 
-    if anim_ids.is_empty() && bg_ids.is_empty() {
-        return Err(format!("no animal.json or background.json found in {}", dir.display()));
+    // Prefer live source directories so animal/background edits reflect immediately without rebuilding dist/.
+    if !anim_ids.is_empty() || !bg_ids.is_empty() {
+        return Ok((anim_ids, bg_ids));
     }
-    Ok((anim_ids, bg_ids))
+
+    let pack_path = dir.join("dist").join("zoo-pack.json");
+    if pack_path.is_file() {
+        let raw = read_limited_json_file(&pack_path)?;
+        return register_zoo_pack(bg_reg, char_reg, &raw);
+    }
+
+    Err(format!(
+        "no animal.json, background.json, or dist/zoo-pack.json found in {}",
+        dir.display()
+    ))
 }
 
 pub fn find_default_zoo_dir() -> Option<PathBuf> {
@@ -302,5 +308,83 @@ mod tests {
         )
         .unwrap();
         assert!(parse_background_spec(&bad_bg).is_err());
+    }
+
+    struct TempDirGuard(PathBuf);
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn unique_test_dir(tag: &str) -> TempDirGuard {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "ascii_engine_test_{tag}_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        fs::create_dir_all(&path).expect("create temp test root");
+        TempDirGuard(path)
+    }
+
+    #[test]
+    fn load_zoo_directory_prefers_source_files_over_dist_pack() {
+        let simple_layers = r#"[
+          { "type": "sky_gradient" },
+          { "type": "horizon_line" }
+        ]"#;
+        let stale_pack = format!(
+            r#"{{ "schemaVersion": 1, "animals": [{}], "backgrounds": [{}] }}"#,
+            sample_animal_json("stale", "quadruped"),
+            sample_bg_json("oldbg", simple_layers),
+        );
+
+        let both_dir = unique_test_dir("both");
+        let dist_dir = both_dir.0.join("dist");
+        let anim_dir = both_dir.0.join("animals").join("fresh");
+        let bg_dir = both_dir.0.join("backgrounds").join("newbg");
+        fs::create_dir_all(&dist_dir).unwrap();
+        fs::create_dir_all(&anim_dir).unwrap();
+        fs::create_dir_all(&bg_dir).unwrap();
+        fs::write(dist_dir.join("zoo-pack.json"), &stale_pack).unwrap();
+        fs::write(anim_dir.join("animal.json"), sample_animal_json("fresh", "quadruped")).unwrap();
+        fs::write(bg_dir.join("background.json"), sample_bg_json("newbg", simple_layers)).unwrap();
+
+        let mut bg_reg = BackgroundRegistry::new();
+        let mut char_reg = CharacterRegistry::new();
+        let (anim_ids, bg_ids) = load_zoo_directory(&both_dir.0, &mut bg_reg, &mut char_reg)
+            .expect("load source-over-dist");
+        assert_eq!(anim_ids, vec!["fresh".to_string()]);
+        assert_eq!(bg_ids, vec!["newbg".to_string()]);
+        assert!(bg_reg.create("newbg", &BackgroundConfig::default()).is_some());
+        assert!(bg_reg.create("oldbg", &BackgroundConfig::default()).is_none());
+        assert!(char_reg
+            .create("fresh", 0, &CastItem { species: "fresh".into(), ..Default::default() })
+            .is_some());
+        assert!(char_reg
+            .create("stale", 0, &CastItem { species: "stale".into(), ..Default::default() })
+            .is_none());
+
+        let pack_only_dir = unique_test_dir("pack_only");
+        let pack_dist = pack_only_dir.0.join("dist");
+        fs::create_dir_all(&pack_dist).unwrap();
+        fs::write(pack_dist.join("zoo-pack.json"), &stale_pack).unwrap();
+
+        let mut pack_bg_reg = BackgroundRegistry::new();
+        let mut pack_char_reg = CharacterRegistry::new();
+        let (pack_anims, pack_bgs) =
+            load_zoo_directory(&pack_only_dir.0, &mut pack_bg_reg, &mut pack_char_reg)
+                .expect("load fallback dist pack");
+        assert_eq!(pack_anims, vec!["stale".to_string()]);
+        assert_eq!(pack_bgs, vec!["oldbg".to_string()]);
+        assert!(pack_bg_reg.create("oldbg", &BackgroundConfig::default()).is_some());
+        assert!(pack_char_reg
+            .create("stale", 0, &CastItem { species: "stale".into(), ..Default::default() })
+            .is_some());
     }
 }
