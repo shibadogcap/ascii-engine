@@ -279,7 +279,7 @@ pub struct TailSpec {
     pub wag_z_bias: f64,
     pub bound_r2: f64,
     pub base_lift: f64,
-    pub nap_floor_curl: bool,
+    pub nap_floor_curl: Option<bool>,
     pub length: Option<f64>,
     pub spread_y: f64,
     pub fan_rays: usize,
@@ -308,7 +308,7 @@ impl Default for TailSpec {
             wag_z_bias: 0.04,
             bound_r2: 0.16,
             base_lift: 0.85,
-            nap_floor_curl: true,
+            nap_floor_curl: None,
             length: None,
             spread_y: 0.24,
             fan_rays: 4,
@@ -729,6 +729,11 @@ pub enum MarkingRuleKind {
         min_base_dist: f64,
         outer_radius_scale: f64,
     },
+    TailSegment {
+        min_t: f64,
+        max_t: f64,
+        surface_margin: f64,
+    },
     StripeSin {
         space_head: bool,
         freq_x: f64,
@@ -789,6 +794,7 @@ pub struct TailOverrideSpec {
     pub blend_k: Option<f64>,
     pub base_pitch: Option<f64>,
     pub base_lift: Option<f64>,
+    pub nap_floor_curl: Option<bool>,
     pub nap_curl: Option<f64>,
     pub length: Option<f64>,
     pub sway_amp: Option<f64>,
@@ -1636,7 +1642,7 @@ fn parse_tail(tail_opt: Option<&JsonValue>, _errors: &mut Vec<String>) -> TailSp
     if let Some(v) = tv.get_f64("wagZBias") { t.wag_z_bias = v; }
     if let Some(v) = tv.get_f64("boundR2") { t.bound_r2 = v; }
     if let Some(v) = tv.get_f64("baseLift") { t.base_lift = v; }
-    if let Some(v) = tv.get_bool("napFloorCurl") { t.nap_floor_curl = v; }
+    if let Some(v) = tv.get_bool("napFloorCurl") { t.nap_floor_curl = Some(v); }
     if let Some(v) = tv.get_f64("length") { t.length = Some(v); }
     if let Some(v) = tv.get_f64("spreadY") { t.spread_y = v; }
     if let Some(v) = tv.get_f64("fanRays") { t.fan_rays = (v as usize).clamp(2, 6); }
@@ -1739,6 +1745,11 @@ fn parse_materials(
                 Some("tail_outer") => Some(MarkingRuleKind::TailOuter {
                     min_base_dist: mv.get_f64("minBaseDist").unwrap_or(0.14),
                     outer_radius_scale: mv.get_f64("outerRadiusScale").unwrap_or(0.14),
+                }),
+                Some("tail_segment") => Some(MarkingRuleKind::TailSegment {
+                    min_t: mv.get_f64("minT").unwrap_or(0.0).clamp(0.0, 1.0),
+                    max_t: mv.get_f64("maxT").unwrap_or(1.0).clamp(0.0, 1.0),
+                    surface_margin: mv.get_f64("surfaceMargin").unwrap_or(0.026).clamp(0.005, 0.2),
                 }),
                 Some("stripe_sin") => Some(MarkingRuleKind::StripeSin {
                     space_head: mv.get_str("space") == Some("head"),
@@ -2018,6 +2029,7 @@ fn parse_variants(
                 blend_k: tv.get_f64("blendK"),
                 base_pitch: tv.get_f64("basePitch"),
                 base_lift: tv.get_f64("baseLift"),
+                nap_floor_curl: tv.get_bool("napFloorCurl"),
                 nap_curl: tv.get_f64("napCurl"),
                 length: tv.get_f64("length"),
                 sway_amp: tv.get_f64("swayAmp"),

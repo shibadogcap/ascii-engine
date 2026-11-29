@@ -134,6 +134,9 @@ pub struct DataCharacterActor {
     look_yaw: f64,
     smooth_tongue: f64,
     wag_boost: f64,
+    undulate_phase_acc: f64,
+    tail_wag_phase: f64,
+    tail_sway_phase: f64,
     last_scale_px: f64,
     last_css_h: f64,
     rng_seed: u32,
@@ -165,12 +168,18 @@ impl DataCharacterActor {
                 .is_some_and(|q| q.gait.mode == QuadGaitMode::Bound);
         let is_sprint_init =
             behavior == "zoomies" || (is_bound_spec && (behavior == "hop" || behavior == "trot"));
+        let go_right_init = if (0.35..=0.65).contains(&item.x) {
+            item.heading.cos() >= 0.0
+        } else {
+            item.x < 0.5
+        };
         let target_x = if is_sprint_init {
-            if item.x < 0.5 { 0.84 } else { 0.16 }
+            if go_right_init { 0.84 } else { 0.16 }
         } else {
             clamp(item.x + item.heading.cos() * 0.28, 0.16, 0.84)
         };
         let target_z = clamp(item.z + item.heading.sin() * 0.24, 0.18, 0.84);
+        let init_time = rng() * 10.0;
         let (c_min, c_max) = (spec.behavior.cruise_min, spec.behavior.cruise_max);
         let cruise_speed = c_min + rng() * (c_max - c_min).max(0.05);
 
@@ -268,7 +277,7 @@ impl DataCharacterActor {
             cruise_speed,
             jump_offset: 0.0,
             jump_vel: 0.0,
-            time: rng() * 10.0,
+            time: init_time,
             behavior_timer: 5.5 + rng() * 5.5,
             blink_timer: 2.4 + rng() * 4.0,
             blink_duration: 0.0,
@@ -324,6 +333,9 @@ impl DataCharacterActor {
             look_yaw: 0.0,
             smooth_tongue: 0.0,
             wag_boost: 0.0,
+            undulate_phase_acc: init_time * 2.2,
+            tail_wag_phase: init_time * 3.0,
+            tail_sway_phase: init_time * 2.0,
             last_scale_px: 0.0,
             rng_seed: rng_state.max(1),
         };
@@ -574,7 +586,12 @@ impl DataCharacterActor {
         if mode == QuadGaitMode::Bound {
             return (true, true);
         }
-        if heading_err >= 1.15 {
+        let max_err = if self.hop_active || self.behavior == "zoomies" {
+            2.15
+        } else {
+            1.75
+        };
+        if heading_err >= max_err {
             return (false, false);
         }
         if mode == QuadGaitMode::Gallop {
@@ -1112,8 +1129,7 @@ impl DataCharacterActor {
 
         let swim_spec = &self.spec.rig.swim;
         let aq = &self.spec.rig.aquatic;
-        let undulate_freq = swim_spec.as_ref().map(|s| s.undulate_freq).unwrap_or(4.2);
-        let mut undulate_phase = self.time * undulate_freq * (0.65 + self.speed * 0.65);
+        let undulate_phase = self.undulate_phase_acc;
         if self.spec.locomotion == LocomotionKind::Swim {
             if let Some(sw) = swim_spec {
                 let amp = sw.undulate_amp * (0.45 + self.speed.min(1.2) * 0.6);
@@ -1140,7 +1156,6 @@ impl DataCharacterActor {
                     head_pitch = lerp(head_pitch, pitch, self.swim_blend);
                 }
             }
-            undulate_phase = self.time * aq_s.undulate_freq * (0.6 + self.speed * 0.55);
             let amp = aq_s.undulate_amp * self.swim_blend * (0.45 + self.speed.min(1.2) * 0.55);
             hip_z += (undulate_phase - 0.9).sin() * amp;
             waist_z += (undulate_phase - 0.3).sin() * amp * 0.7;
@@ -1184,10 +1199,9 @@ impl DataCharacterActor {
             hip_y + sp.tail_base_offset[1] - self.sit_blend * 0.02 + self.stretch_blend * 0.03,
             hip_z - bend * 0.05,
         );
-        let wag_freq = if self.pet_timer > 0.0 || self.wag_boost > 0.45 { 9.5 } else { 3.2 };
         let wag_amp = (1.0 - self.nap_blend * 0.9)
             * (0.05 + self.wag_boost * 0.24 + if self.pet_timer > 0.0 { 0.2 } else { 0.0 });
-        let tail_wag = (self.time * wag_freq).sin() * wag_amp - bend * 0.32;
+        let tail_wag = self.tail_wag_phase.sin() * wag_amp - bend * 0.32;
         let tail_ov = self.spec.variants.get(&self.variant).and_then(|v| v.tail_override.as_ref());
         let tail_base_pitch = tail_ov.and_then(|o| o.base_pitch).unwrap_or(self.spec.tail.base_pitch);
         let tail_nap_curl = tail_ov.and_then(|o| o.nap_curl).unwrap_or(self.spec.tail.nap_curl);
@@ -1199,16 +1213,16 @@ impl DataCharacterActor {
         let tail_curl = lerp(1.0 + self.wag_boost * 0.04, tail_nap_curl, self.nap_blend);
         let tail_lift = clamp(
             tail_base_lift
-                + self.wag_boost * 0.28
+                + self.wag_boost * 0.22
+                - self.run_blend * 0.48
+                - self.stretch_blend * 0.28
                 - self.sit_blend * 0.72
                 - self.stalk_blend * 0.55
                 - self.nap_blend * 0.8,
-            0.1,
-            1.15,
+            0.08,
+            1.12,
         );
-        let tail_sway = (self.time * if self.stalk_blend > 0.5 { 6.5 } else { 2.1 }).sin()
-            * (1.0 - self.nap_blend * 0.85)
-            * 0.065;
+        let tail_sway = self.tail_sway_phase.sin() * (1.0 - self.nap_blend * 0.88) * 0.065;
 
         let (mut front_right, mut front_left, mut hind_right, mut hind_left) = (None, None, None, None);
         if let (Some(feet), Some(q)) = (&self.feet, &self.spec.rig.quadruped) {
@@ -1536,6 +1550,8 @@ impl DataCharacterActor {
             is_closed_eye,
             tongue_amount: self.smooth_tongue,
             nap_blend: self.nap_blend,
+            sit_blend: self.sit_blend,
+            run_blend: self.run_blend,
             altitude_y,
             body_pitch: self.body_pitch,
         }
@@ -1683,7 +1699,7 @@ impl CharacterActor for DataCharacterActor {
                 self.resolve_suspension_params(self.hop_is_bound_style);
             self.hop_active = true;
             self.hop_cycle = if self.hop_is_bound_style { 0.38 } else { 0.45 };
-            self.jump_offset = if self.hop_is_bound_style { h * 0.85 } else { h * 0.62 };
+            self.jump_offset = if self.hop_is_bound_style { h * 0.85 } else { h * 0.78 };
             self.body_pitch = if self.hop_is_bound_style { pitch_amp * 0.25 } else { 0.03 };
         } else {
             self.hop_active = false;
@@ -2623,8 +2639,17 @@ impl CharacterActor for DataCharacterActor {
             let accel = if min_arc_spd > self.speed { 3.8 } else { 4.8 };
             self.speed = lerp(self.speed, min_arc_spd, 1.0 - (-accel * dt).exp());
 
-            let max_turn = if bounding_now || fetching {
-                (self.speed / min_turn_radius).max(3.2)
+            let gallop_thr = self
+                .spec
+                .rig
+                .quadruped
+                .as_ref()
+                .and_then(|q| q.gait.gallop_threshold);
+            let gallop_intended = self.spec.locomotion == LocomotionKind::Quadruped
+                && !self.is_bound_mode()
+                && (self.behavior == "zoomies" || gallop_thr.is_some_and(|t| desired_speed >= t * 0.9));
+            let max_turn = if bounding_now || gallop_intended || fetching {
+                (self.speed / min_turn_radius).max(3.6)
             } else {
                 self.speed / min_turn_radius
             };
@@ -2698,17 +2723,17 @@ impl CharacterActor for DataCharacterActor {
                     target_body_pitch = -pitch_amp * 0.38 * (1.0 - (t - 0.62) / 0.38);
                 }
             } else {
-                if (0.33..0.56).contains(&t) {
-                    let ext_ft = (t - 0.33) / 0.23;
-                    self.jump_offset = (ext_ft * std::f64::consts::PI).sin() * height * 0.65;
-                } else if t >= 0.87 {
-                    let gath_ft = (t - 0.87) / 0.13;
-                    self.jump_offset = (gath_ft * std::f64::consts::PI).sin() * height * 0.28;
+                if (0.30..0.56).contains(&t) {
+                    let ext_ft = (t - 0.30) / 0.26;
+                    self.jump_offset = (ext_ft * std::f64::consts::PI).sin() * height * 0.85;
+                } else if t >= 0.84 {
+                    let gath_ft = (t - 0.84) / 0.16;
+                    self.jump_offset = (gath_ft * std::f64::consts::PI).sin() * height * 0.36;
                 } else {
                     self.jump_offset = 0.0;
                 }
                 let rock = ((t - 0.46) * std::f64::consts::TAU).sin();
-                target_body_pitch = -rock * pitch_amp * 0.85;
+                target_body_pitch = -rock * pitch_amp * 0.95;
             }
         }
 
@@ -2958,6 +2983,25 @@ impl CharacterActor for DataCharacterActor {
         self.look_pitch = lerp(self.look_pitch, target_look_pitch, 1.0 - (-6.0 * dt).exp());
         self.look_yaw = lerp(self.look_yaw, target_look_yaw, 1.0 - (-6.0 * dt).exp());
 
+        let two_pi_cap = std::f64::consts::PI * 2048.0;
+        let clamped_spd = self.speed.min(2.5);
+        let mut undulate_rate =
+            (2.1 + self.speed.min(2.4) * 1.1) * (1.0 - self.nap_blend * 0.88);
+        if self.spec.locomotion == LocomotionKind::Swim {
+            if let Some(sw) = &self.spec.rig.swim {
+                undulate_rate = sw.undulate_freq * (0.65 + clamped_spd * 0.65);
+            }
+        } else if let (Some(aq_s), true) = (&self.spec.rig.aquatic, self.swim_blend > 0.01) {
+            let aq_rate = aq_s.undulate_freq * (0.6 + clamped_spd * 0.55);
+            undulate_rate = lerp(undulate_rate, aq_rate, self.swim_blend);
+        }
+        self.undulate_phase_acc = (self.undulate_phase_acc + undulate_rate * dt) % two_pi_cap;
+        let wag_intensity = clamp(if self.pet_timer > 0.0 { 1.0 } else { self.wag_boost }, 0.0, 1.0);
+        let wag_rate = lerp(3.0, 8.8, wag_intensity) * (1.0 - self.nap_blend * 0.85);
+        self.tail_wag_phase = (self.tail_wag_phase + wag_rate * dt) % two_pi_cap;
+        let sway_rate = lerp(2.0, 5.8, self.stalk_blend) * (1.0 - self.nap_blend * 0.85);
+        self.tail_sway_phase = (self.tail_sway_phase + sway_rate * dt) % two_pi_cap;
+
         let want_tongue = if matches!(self.ball_phase, BallPhase::Returning | BallPhase::Pickup) {
             0.0
         } else if self.run_blend > 0.45
@@ -2978,7 +3022,8 @@ impl CharacterActor for DataCharacterActor {
         let scale_px = ctx.space.actor_scale_px(ctx.viewport.css_w, ctx.viewport.css_h, self.z, eff_size);
         let base_y = self.compute_base_screen_y(scale_px, ctx.viewport.css_h, ctx.space);
         let screen_lift_px = self.compute_screen_lift_px(base_y, ctx.viewport.css_h);
-        let is_aqua = self.spec.locomotion == LocomotionKind::Swim || (self.has_aquatic_mode() && self.swim_blend > 0.5);
+        let is_aqua = self.spec.locomotion == LocomotionKind::Swim
+            || (self.has_aquatic_mode() && self.swim_blend > 0.45);
         let ground_y_override = if is_aqua {
             Some(base_y)
         } else {
@@ -3004,7 +3049,7 @@ impl CharacterActor for DataCharacterActor {
             altitude_y: pose.altitude_y,
             screen_lift_px,
             ground_y_override,
-            shadow_enabled: self.spec.bounds.shadow_enabled,
+            shadow_enabled: self.spec.bounds.shadow_enabled && !is_aqua,
             rx_min: self.spec.bounds.rx_min,
             rx_span: self.spec.bounds.rx_span,
             ry_min: self.spec.bounds.ry_min,

@@ -57,6 +57,7 @@ pub fn resolve_variant_geometry(
         if let Some(v) = to.blend_k { tail.blend_k = v; }
         if let Some(v) = to.base_pitch { tail.base_pitch = v; }
         if let Some(v) = to.base_lift { tail.base_lift = v; }
+        if let Some(v) = to.nap_floor_curl { tail.nap_floor_curl = Some(v); }
         if let Some(v) = to.nap_curl { tail.nap_curl = v; }
         if let Some(v) = to.length { tail.length = Some(v); }
         if let Some(v) = to.sway_amp { tail.sway_amp = v; }
@@ -132,6 +133,8 @@ pub struct DataAnimalPose {
     pub is_closed_eye: bool,
     pub tongue_amount: f64,
     pub nap_blend: f64,
+    pub sit_blend: f64,
+    pub run_blend: f64,
     pub altitude_y: f64,
     pub body_pitch: f64,
 }
@@ -507,29 +510,51 @@ impl DataAnimalSdfVolume {
                     tail_min_y = tail_min_y.min(y - rad);
                     tail_max_y = tail_max_y.max(y + rad);
                 }
+                tail_min_x -= 0.06;
+                tail_max_x += 0.06;
+                tail_min_y -= 0.06;
+                tail_max_y += 0.06;
             }
             TailKind::SCurve => {
                 let lift = pose.tail_lift;
-                let fc = if tail_spec.nap_floor_curl {
-                    pose.tail_curl_floor
-                } else {
+                let fc = if tail_spec.nap_floor_curl == Some(false) {
                     0.0
+                } else {
+                    pose.tail_curl_floor
                 };
+                let sit_wrap = pose.sit_blend * (1.0 - fc);
+                let stream = pose.run_blend;
+                let s_back = lerp(0.24, 0.38, stream);
+                let s_wave = lerp(0.085, 0.045, stream);
                 for i in 0..=tail_segments {
                     let t = i as f64 / tail_segments as f64;
-                    let sx = pose.tail_base.x - t * 0.24 + (t * std::f64::consts::PI * 1.45).sin() * 0.085;
+                    let sx = pose.tail_base.x - t * s_back + (t * std::f64::consts::PI * 1.45).sin() * s_wave;
                     let sy = pose.tail_base.y
                         + t * (0.38 * lift)
                         + (t * std::f64::consts::PI * 0.85).sin() * 0.055 * lift
                         - (1.0 - lift) * t * 0.16;
-                    let sz = pose.tail_base.z + (t * std::f64::consts::PI * 1.3 + 0.4).sin() * pose.tail_sway * t;
-                    let c_ang = -std::f64::consts::PI * 0.7 + t * std::f64::consts::PI * 1.15;
-                    let nx = pose.tail_base.x + 0.12 + c_ang.cos() * 0.21;
-                    let ny = 0.065 + t * 0.015;
-                    let nz = pose.tail_base.z + 0.12 + c_ang.sin() * 0.13;
-                    let x = lerp(sx, nx, fc);
-                    let y = lerp(sy, ny, fc).max(0.045);
-                    let z = lerp(sz, nz, fc);
+                    let sz = pose.tail_base.z
+                        + (t * std::f64::consts::PI * 1.3 + 0.4).sin() * pose.tail_sway * t
+                        - pose.spine_bend * 0.14 * t;
+
+                    let sit_x = pose.tail_base.x - (t * std::f64::consts::PI * 0.88).sin() * 0.14
+                        + t.powf(1.45) * 0.12;
+                    let sit_y = lerp(pose.tail_base.y, 0.068, t.powf(0.65));
+                    let sit_z = pose.tail_base.z
+                        + (t * std::f64::consts::PI * 0.78).sin() * 0.19
+                        + t * 0.04
+                        + (t * std::f64::consts::PI).sin() * pose.tail_sway * 0.45;
+
+                    let nx = pose.tail_base.x - (t * std::f64::consts::PI * 0.65).sin() * 0.09
+                        + t.powf(1.25) * 0.34;
+                    let ny = lerp(pose.tail_base.y, 0.068, t.powf(0.55));
+                    let nz = pose.tail_base.z
+                        + (t * std::f64::consts::PI * 0.82).sin() * 0.21
+                        + t.powf(1.4) * 0.05;
+
+                    let x = lerp(lerp(sx, sit_x, sit_wrap), nx, fc);
+                    let y = lerp(lerp(sy, sit_y, sit_wrap), ny, fc).max(0.045);
+                    let z = lerp(lerp(sz, sit_z, sit_wrap), nz, fc);
                     let rad = lerp(r_start, r_end, t);
                     tail_pts[i] = [x, y, z, rad];
                     tail_min_x = tail_min_x.min(x - rad);
@@ -590,16 +615,73 @@ impl DataAnimalSdfVolume {
                 let is_stub = tail_spec.kind == TailKind::Stub;
                 let len = tail_spec.length.unwrap_or(if is_stub { 0.11 } else { 0.28 });
                 let arch = tail_spec.arch_height.unwrap_or(if is_stub { -0.02 } else { 0.16 });
+                let can_floor_curl = tail_spec.kind == TailKind::Plume
+                    && tail_spec
+                        .nap_floor_curl
+                        .unwrap_or(spec.locomotion == LocomotionKind::Quadruped);
+                let fc = if can_floor_curl { pose.tail_curl_floor } else { 0.0 };
+                let sit_wrap = if can_floor_curl {
+                    pose.sit_blend * (1.0 - fc)
+                } else {
+                    0.0
+                };
+                let stream = pose.run_blend;
                 for i in 0..=tail_segments {
                     let t = i as f64 / tail_segments as f64;
-                    let x = pose.tail_base.x - t * len;
-                    let y = pose.tail_base.y
-                        + t * arch
-                        + if is_stub { 0.0 } else { (t * std::f64::consts::PI).sin() * 0.04 };
-                    let z = pose.tail_base.z
-                        + (pose.undulate_phase + t * 1.6).sin() * tail_spec.sway_amp * t
-                        + pose.tail_wag * 0.12 * t;
-                    let rad = lerp(r_start, r_end, t);
+                    let (x, y, z) = if can_floor_curl {
+                        let arch_eff = arch * lerp(1.0, 0.22, stream);
+                        let len_eff = len * (1.0 + stream * 0.08);
+                        let sway_gate = (1.0 - pose.nap_blend * 0.92)
+                            * (1.0 - pose.sit_blend * 0.65)
+                            * (1.0 - stream * 0.3);
+                        let sx = pose.tail_base.x - t * len_eff;
+                        let sy = pose.tail_base.y
+                            + t * arch_eff
+                            + (t * std::f64::consts::PI).sin() * (0.045 * (1.0 - stream * 0.35));
+                        let sz = pose.tail_base.z
+                            + (pose.undulate_phase + t * 1.6).sin() * tail_spec.sway_amp * sway_gate * t
+                            + pose.tail_wag * 0.11 * (1.0 - pose.nap_blend * 0.9) * t
+                            - pose.spine_bend * 0.18 * t;
+
+                        let sit_x = pose.tail_base.x
+                            - (t * std::f64::consts::PI * 0.78).sin() * (len * 0.42)
+                            + t.powf(1.4) * (len * 0.45);
+                        let sit_y = lerp(pose.tail_base.y, 0.085, t.powf(0.6))
+                            + (t * std::f64::consts::PI).sin() * 0.02;
+                        let sit_z = pose.tail_base.z
+                            + (t * std::f64::consts::PI * 0.8).sin() * (len * 0.48)
+                            + t * 0.05
+                            + (pose.undulate_phase + t * 1.4).sin() * tail_spec.sway_amp * 0.25 * t;
+
+                        let nx = pose.tail_base.x
+                            - (t * std::f64::consts::PI * 0.62).sin() * (len * 0.26)
+                            + t.powf(1.2) * (len * 0.82);
+                        let ny = lerp(pose.tail_base.y, 0.082, t.powf(0.55));
+                        let nz = pose.tail_base.z
+                            + (t * std::f64::consts::PI * 0.82).sin() * (len * 0.54)
+                            + t.powf(1.35) * 0.05;
+
+                        (
+                            lerp(lerp(sx, sit_x, sit_wrap), nx, fc),
+                            lerp(lerp(sy, sit_y, sit_wrap), ny, fc).max(0.055),
+                            lerp(lerp(sz, sit_z, sit_wrap), nz, fc),
+                        )
+                    } else {
+                        (
+                            pose.tail_base.x - t * len,
+                            pose.tail_base.y
+                                + t * arch
+                                + if is_stub { 0.0 } else { (t * std::f64::consts::PI).sin() * 0.04 },
+                            pose.tail_base.z
+                                + (pose.undulate_phase + t * 1.6).sin() * tail_spec.sway_amp * t
+                                + pose.tail_wag * 0.12 * t,
+                        )
+                    };
+                    let rad = if tail_spec.kind == TailKind::Plume && r_end > r_start {
+                        r_start + (r_end - r_start) * (t.powf(0.72) * std::f64::consts::PI * 0.84).sin()
+                    } else {
+                        lerp(r_start, r_end, t)
+                    };
                     tail_pts[i] = [x, y, z, rad];
                     tail_min_x = tail_min_x.min(x - rad);
                     tail_max_x = tail_max_x.max(x + rad);
@@ -1239,6 +1321,47 @@ impl SdfVolume for DataAnimalSdfVolume {
                                 return mat;
                             }
                             return 0;
+                        }
+                    }
+                }
+                MarkingRuleKind::TailSegment {
+                    min_t,
+                    max_t,
+                    surface_margin,
+                } => {
+                    if !matches!(self.tail_spec.kind, TailKind::None | TailKind::FanFin)
+                        && self.tail_segments > 0
+                        && p.x >= self.tail_min_x
+                        && p.x <= self.tail_max_x
+                        && p.y >= self.tail_min_y
+                        && p.y <= self.tail_max_y
+                    {
+                        let mut best_d = 1e6_f64;
+                        let mut best_t = 0.0_f64;
+                        for k in 0..self.tail_segments {
+                            let a = self.tail_pts[k];
+                            let b = self.tail_pts[k + 1];
+                            let (ax, ay, az) = (a[0], a[1], a[2]);
+                            let (bx, by, bz) = (b[0], b[1], b[2]);
+                            let (abx, aby, abz) = (bx - ax, by - ay, bz - az);
+                            let ab2 = abx * abx + aby * aby + abz * abz;
+                            let u = if ab2 > 1e-8 {
+                                clamp(
+                                    ((p.x - ax) * abx + (p.y - ay) * aby + (p.z - az) * abz) / ab2,
+                                    0.0,
+                                    1.0,
+                                )
+                            } else {
+                                0.0
+                            };
+                            let d_seg = sd_round_cone(p, v3(ax, ay, az), v3(bx, by, bz), a[3], b[3]);
+                            if d_seg < best_d {
+                                best_d = d_seg;
+                                best_t = (k as f64 + u) / self.tail_segments as f64;
+                            }
+                        }
+                        if best_d < *surface_margin && best_t >= *min_t && best_t <= *max_t {
+                            return mat;
                         }
                     }
                 }

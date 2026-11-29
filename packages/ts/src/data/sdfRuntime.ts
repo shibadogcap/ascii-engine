@@ -74,6 +74,7 @@ export interface DataAnimalPose {
   breath: number;
   napBlend: number;
   sitBlend: number;
+  runBlend?: number;
   altitudeY: number;
   bodyPitch?: number;
 }
@@ -432,28 +433,48 @@ export function prepareDataAnimalSDF(
       if (y - rad < tailMinY) tailMinY = y - rad;
       if (y + rad > tailMaxY) tailMaxY = y + rad;
     }
+    tailMinX -= 0.06;
+    tailMaxX += 0.06;
+    tailMinY -= 0.06;
+    tailMaxY += 0.06;
   } else if (tailKind === "s_curve") {
     const lift = pose.tailLift;
     const floorCurl = tailSpec?.napFloorCurl === false ? 0 : pose.tailCurlFloor;
+    const sitWrap = (pose.sitBlend ?? 0) * (1 - floorCurl);
+    const stream = pose.runBlend ?? 0;
+    const sBack = lerp(0.24, 0.38, stream);
+    const sWave = lerp(0.085, 0.045, stream);
     for (let i = 0; i <= tailSegments; i++) {
       const t = i / tailSegments;
-      const standX = pose.tailBase.x - t * 0.24 + Math.sin(t * Math.PI * 1.45) * 0.085;
+      const standX = pose.tailBase.x - t * sBack + Math.sin(t * Math.PI * 1.45) * sWave;
       const standY =
         pose.tailBase.y +
         t * (0.38 * lift) +
         Math.sin(t * Math.PI * 0.85) * 0.055 * lift -
         (1 - lift) * t * 0.16;
       const standZ =
-        pose.tailBase.z + Math.sin(t * Math.PI * 1.3 + 0.4) * pose.tailSway * t;
+        pose.tailBase.z +
+        Math.sin(t * Math.PI * 1.3 + 0.4) * pose.tailSway * t -
+        pose.spineBend * 0.14 * t;
 
-      const curlAng = -Math.PI * 0.7 + t * Math.PI * 1.15;
-      const napX = pose.tailBase.x + 0.12 + Math.cos(curlAng) * 0.21;
-      const napY = 0.065 + t * 0.015;
-      const napZ = pose.tailBase.z + 0.12 + Math.sin(curlAng) * 0.13;
+      const sitX =
+        pose.tailBase.x - Math.sin(t * Math.PI * 0.88) * 0.14 + Math.pow(t, 1.45) * 0.12;
+      const sitY = lerp(pose.tailBase.y, 0.068, Math.pow(t, 0.65));
+      const sitZ =
+        pose.tailBase.z +
+        Math.sin(t * Math.PI * 0.78) * 0.19 +
+        t * 0.04 +
+        Math.sin(t * Math.PI) * pose.tailSway * 0.45;
 
-      const x = lerp(standX, napX, floorCurl);
-      const y = Math.max(0.045, lerp(standY, napY, floorCurl));
-      const z = lerp(standZ, napZ, floorCurl);
+      const napX =
+        pose.tailBase.x - Math.sin(t * Math.PI * 0.65) * 0.09 + Math.pow(t, 1.25) * 0.34;
+      const napY = lerp(pose.tailBase.y, 0.068, Math.pow(t, 0.55));
+      const napZ =
+        pose.tailBase.z + Math.sin(t * Math.PI * 0.82) * 0.21 + Math.pow(t, 1.4) * 0.05;
+
+      const x = lerp(lerp(standX, sitX, sitWrap), napX, floorCurl);
+      const y = Math.max(0.045, lerp(lerp(standY, sitY, sitWrap), napY, floorCurl));
+      const z = lerp(lerp(standZ, sitZ, sitWrap), napZ, floorCurl);
       const rad = lerp(rStart, rEnd, t);
       const b = i * 4;
       tailPts[b] = x;
@@ -497,12 +518,64 @@ export function prepareDataAnimalSDF(
     const len = tailSpec?.length ?? (tailKind === "stub" ? 0.11 : 0.28);
     const arch = tailSpec?.archHeight ?? (tailKind === "stub" ? -0.02 : 0.16);
     const swayAmp = tailSpec?.swayAmp ?? 0.06;
+    const canFloorCurl =
+      tailKind === "plume" &&
+      (tailSpec?.napFloorCurl ?? spec.locomotion === "quadruped");
+    const floorCurl = canFloorCurl ? pose.tailCurlFloor : 0;
+    const sitWrap = canFloorCurl ? (pose.sitBlend ?? 0) * (1 - floorCurl) : 0;
+    const stream = pose.runBlend ?? 0;
     for (let i = 0; i <= tailSegments; i++) {
       const t = i / tailSegments;
-      const x = pose.tailBase.x - t * len;
-      const y = pose.tailBase.y + t * arch + Math.sin(t * Math.PI) * (tailKind === "plume" ? 0.04 : 0);
-      const z = pose.tailBase.z + Math.sin(pose.undulatePhase + t * 1.6) * swayAmp * t + pose.tailWag * 0.12 * t;
-      const rad = lerp(rStart, rEnd, t);
+      let x: number;
+      let y: number;
+      let z: number;
+      if (canFloorCurl) {
+        const archEff = arch * lerp(1.0, 0.22, stream);
+        const lenEff = len * (1 + stream * 0.08);
+        const swayGate = (1 - pose.napBlend * 0.92) * (1 - (pose.sitBlend ?? 0) * 0.65) * (1 - stream * 0.3);
+        const standX = pose.tailBase.x - t * lenEff;
+        const standY =
+          pose.tailBase.y + t * archEff + Math.sin(t * Math.PI) * (0.045 * (1 - stream * 0.35));
+        const standZ =
+          pose.tailBase.z +
+          Math.sin(pose.undulatePhase + t * 1.6) * swayAmp * swayGate * t +
+          pose.tailWag * 0.11 * (1 - pose.napBlend * 0.9) * t -
+          pose.spineBend * 0.18 * t;
+
+        const sitX =
+          pose.tailBase.x -
+          Math.sin(t * Math.PI * 0.78) * (len * 0.42) +
+          Math.pow(t, 1.4) * (len * 0.45);
+        const sitY =
+          lerp(pose.tailBase.y, 0.085, Math.pow(t, 0.6)) + Math.sin(t * Math.PI) * 0.02;
+        const sitZ =
+          pose.tailBase.z +
+          Math.sin(t * Math.PI * 0.8) * (len * 0.48) +
+          t * 0.05 +
+          Math.sin(pose.undulatePhase + t * 1.4) * swayAmp * 0.25 * t;
+
+        const napX =
+          pose.tailBase.x -
+          Math.sin(t * Math.PI * 0.62) * (len * 0.26) +
+          Math.pow(t, 1.2) * (len * 0.82);
+        const napY = lerp(pose.tailBase.y, 0.082, Math.pow(t, 0.55));
+        const napZ =
+          pose.tailBase.z +
+          Math.sin(t * Math.PI * 0.82) * (len * 0.54) +
+          Math.pow(t, 1.35) * 0.05;
+
+        x = lerp(lerp(standX, sitX, sitWrap), napX, floorCurl);
+        y = Math.max(0.055, lerp(lerp(standY, sitY, sitWrap), napY, floorCurl));
+        z = lerp(lerp(standZ, sitZ, sitWrap), napZ, floorCurl);
+      } else {
+        x = pose.tailBase.x - t * len;
+        y = pose.tailBase.y + t * arch + Math.sin(t * Math.PI) * (tailKind === "plume" ? 0.04 : 0);
+        z = pose.tailBase.z + Math.sin(pose.undulatePhase + t * 1.6) * swayAmp * t + pose.tailWag * 0.12 * t;
+      }
+      const rad =
+        tailKind === "plume" && rEnd > rStart
+          ? rStart + (rEnd - rStart) * Math.sin(Math.pow(t, 0.72) * Math.PI * 0.84)
+          : lerp(rStart, rEnd, t);
       const b = i * 4;
       tailPts[b] = x;
       tailPts[b + 1] = y;
@@ -1110,6 +1183,44 @@ export function classifyDataAnimalMaterial(
                 return idxOf(rule.material, 0);
               }
               return 0;
+            }
+          }
+          break;
+        }
+        case "tail_segment": {
+          const tk = s.tailSpec?.kind ?? "none";
+          if (
+            tk !== "none" &&
+            tk !== "fan_fin" &&
+            s.tailSegments > 0 &&
+            px >= s.tailMinX &&
+            px <= s.tailMaxX &&
+            py >= s.tailMinY &&
+            py <= s.tailMaxY
+          ) {
+            let bestD = 1e6;
+            let bestT = 0;
+            const tp = s.tailPts;
+            for (let k = 0; k < s.tailSegments; k++) {
+              const a = k * 4;
+              const b = a + 4;
+              const ax = tp[a], ay = tp[a + 1], az = tp[a + 2];
+              const bx = tp[b], by = tp[b + 1], bz = tp[b + 2];
+              const abx = bx - ax, aby = by - ay, abz = bz - az;
+              const ab2 = abx * abx + aby * aby + abz * abz;
+              const u =
+                ab2 > 1e-8
+                  ? clamp(((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / ab2, 0, 1)
+                  : 0;
+              const dSeg = sdRoundCone(px, py, pz, ax, ay, az, bx, by, bz, tp[a + 3], tp[b + 3]);
+              if (dSeg < bestD) {
+                bestD = dSeg;
+                bestT = (k + u) / s.tailSegments;
+              }
+            }
+            const margin = rule.surfaceMargin ?? 0.018;
+            if (bestD < margin && bestT >= (rule.minT ?? 0) && bestT <= (rule.maxT ?? 1)) {
+              return idxOf(rule.material, 0);
             }
           }
           break;

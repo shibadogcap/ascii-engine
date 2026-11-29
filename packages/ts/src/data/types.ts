@@ -343,6 +343,14 @@ export type MarkingRuleSpec =
       outerRadiusScale: number;
     }
   | {
+      kind: "tail_segment";
+      variants?: string[];
+      material: string;
+      minT?: number;
+      maxT?: number;
+      surfaceMargin?: number;
+    }
+  | {
       kind: "stripe_sin";
       variants?: string[];
       space?: "body" | "head";

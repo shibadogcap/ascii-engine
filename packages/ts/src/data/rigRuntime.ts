@@ -134,6 +134,9 @@ export class DataCharacterActor implements CharacterActor {
   lookYaw = 0;
   smoothTongue = 0;
   wagBoost = 0;
+  private undulatePhaseAcc = 0;
+  private tailWagPhase = 0;
+  private tailSwayPhase = 0;
 
   private lastScalePx = 0;
   private readonly rng: () => number;
@@ -164,8 +167,10 @@ export class DataCharacterActor implements CharacterActor {
     const isSprintInit =
       this.behavior === "zoomies" ||
       (isBoundSpec && (this.behavior === "hop" || this.behavior === "trot"));
+    const goRightInit =
+      this.x >= 0.35 && this.x <= 0.65 ? Math.cos(this.heading) >= 0 : this.x < 0.5;
     this.targetX = isSprintInit
-      ? this.x < 0.5
+      ? goRightInit
         ? 0.84
         : 0.16
       : clamp(this.x + Math.cos(this.heading) * 0.28, 0.16, 0.84);
@@ -175,6 +180,9 @@ export class DataCharacterActor implements CharacterActor {
     this.cruiseSpeed = cMin + rng() * Math.max(0.05, cMax - cMin);
 
     this.time = rng() * 10;
+    this.undulatePhaseAcc = this.time * 2.2;
+    this.tailWagPhase = this.time * 3.0;
+    this.tailSwayPhase = this.time * 2.0;
     this.behaviorTimer = 5.5 + rng() * 5.5;
     this.paceTimer = 1.6 + rng() * 2.4;
     this.paceMult = this.samplePaceMult();
@@ -315,7 +323,8 @@ export class DataCharacterActor implements CharacterActor {
     if (mode === "bound") {
       return { active: true, isBoundStyle: true };
     }
-    if (headingErr >= 1.15) {
+    const maxErr = this.hopActive || this.behavior === "zoomies" ? 2.15 : 1.75;
+    if (headingErr >= maxErr) {
       return { active: false, isBoundStyle: false };
     }
     if (mode === "gallop") {
@@ -495,7 +504,7 @@ export class DataCharacterActor implements CharacterActor {
       const suspP = this.resolveSuspensionParams(this.hopIsBoundStyle);
       this.hopActive = true;
       this.hopCycle = this.hopIsBoundStyle ? 0.38 : 0.45;
-      this.jumpOffset = this.hopIsBoundStyle ? suspP.height * 0.85 : suspP.height * 0.62;
+      this.jumpOffset = this.hopIsBoundStyle ? suspP.height * 0.85 : suspP.height * 0.78;
       this.bodyPitch = this.hopIsBoundStyle ? suspP.pitchAmp * 0.25 : 0.03;
     } else {
       this.hopActive = false;
@@ -1519,6 +1528,15 @@ export class DataCharacterActor implements CharacterActor {
     }
 
     let movedBL = 0;
+    const gallopThr = this.gaitParams?.gallopThreshold;
+    const gallopIntended =
+      this.spec.locomotion === "quadruped" &&
+      !this.isBoundMode() &&
+      (this.behavior === "zoomies" ||
+        (gallopThr !== undefined && desiredSpeed >= gallopThr * 0.9));
+    // Apply fast pivot turn when galloping or chasing so 180° turnarounds don't stall into walking circles.
+    const pivotFloor =
+      boundingNow || gallopIntended || fetchingOrStalking ? 3.6 : undefined;
     if (this.perchPhase === "jumping_up") {
       this.perchJumpT = Math.min(1, this.perchJumpT + dt / 0.42);
       const t = this.perchJumpT;
@@ -1574,7 +1592,7 @@ export class DataCharacterActor implements CharacterActor {
           desiredHeading,
           hasSteerGoal,
           minTurnRadius,
-          pivotTurnFloor: boundingNow || fetchingOrStalking ? 3.2 : undefined,
+          pivotTurnFloor: pivotFloor,
           turnFirstThreshold: fetchingOrStalking ? 1.0 : undefined,
           restingPose,
           contain,
@@ -1626,17 +1644,17 @@ export class DataCharacterActor implements CharacterActor {
           }
         }
       } else {
-        if (t >= 0.33 && t < 0.56) {
-          const extFt = (t - 0.33) / 0.23;
-          this.jumpOffset = Math.sin(extFt * Math.PI) * suspP.height * 0.65;
-        } else if (t >= 0.87) {
-          const gathFt = (t - 0.87) / 0.13;
-          this.jumpOffset = Math.sin(gathFt * Math.PI) * suspP.height * 0.28;
+        if (t >= 0.3 && t < 0.56) {
+          const extFt = (t - 0.3) / 0.26;
+          this.jumpOffset = Math.sin(extFt * Math.PI) * suspP.height * 0.85;
+        } else if (t >= 0.84) {
+          const gathFt = (t - 0.84) / 0.16;
+          this.jumpOffset = Math.sin(gathFt * Math.PI) * suspP.height * 0.36;
         } else {
           this.jumpOffset = 0;
         }
         const rock = Math.sin((t - 0.46) * Math.PI * 2);
-        targetBodyPitch = -rock * suspP.pitchAmp * 0.85;
+        targetBodyPitch = -rock * suspP.pitchAmp * 0.95;
         const hitDust =
           (prevCycle < 0.32 && t >= 0.32) || (prevCycle < 0.52 && t >= 0.52);
         if (hitDust && this.rng() < 0.45) {
@@ -1880,6 +1898,23 @@ export class DataCharacterActor implements CharacterActor {
     this.lookPitch = lerp(this.lookPitch, targetLookPitch, 1 - Math.exp(-6.0 * dt));
     this.lookYaw = lerp(this.lookYaw, targetLookYaw, 1 - Math.exp(-6.0 * dt));
 
+    // Integrate tail/undulate phases incrementally by dt to prevent phase jumps when speed or state varies.
+    const twoPiCap = Math.PI * 2048;
+    const clampedSpd = Math.min(2.5, this.speed);
+    let undulateRate = (2.1 + Math.min(2.4, this.speed) * 1.1) * (1 - this.napBlend * 0.88);
+    if (this.spec.locomotion === "swim" && swimSpec) {
+      undulateRate = swimSpec.undulateFreq * (0.65 + clampedSpd * 0.65);
+    } else if (aqSpec && this.swimBlend > 0.01) {
+      const aqRate = (aqSpec.undulateFreq ?? 4.4) * (0.6 + clampedSpd * 0.55);
+      undulateRate = lerp(undulateRate, aqRate, this.swimBlend);
+    }
+    this.undulatePhaseAcc = (this.undulatePhaseAcc + undulateRate * dt) % twoPiCap;
+    const wagIntensity = clamp(this.petTimer > 0 ? 1 : this.wagBoost, 0, 1);
+    const wagRate = lerp(3.0, 8.8, wagIntensity) * (1 - this.napBlend * 0.85);
+    this.tailWagPhase = (this.tailWagPhase + wagRate * dt) % twoPiCap;
+    const swayRate = lerp(2.0, 5.8, this.stalkBlend) * (1 - this.napBlend * 0.85);
+    this.tailSwayPhase = (this.tailSwayPhase + swayRate * dt) % twoPiCap;
+
     const wantTongue =
       this.ballPhase === "returning" || this.ballPhase === "pickup"
         ? 0
@@ -2037,7 +2072,7 @@ export class DataCharacterActor implements CharacterActor {
 
     const swim = this.spec.rig.swim;
     const aq = this.spec.rig.aquatic;
-    let undulatePhase = this.time * (swim?.undulateFreq ?? 4.2) * (0.65 + this.speed * 0.65);
+    const undulatePhase = this.undulatePhaseAcc;
     if (this.spec.locomotion === "swim" && swim) {
       const amp = swim.undulateAmp * (0.45 + Math.min(1.2, this.speed) * 0.6);
       hipZ += Math.sin(undulatePhase - 0.9) * amp;
@@ -2063,7 +2098,6 @@ export class DataCharacterActor implements CharacterActor {
           headPitch = lerp(headPitch, sp.headPitch, this.swimBlend);
         }
       }
-      undulatePhase = this.time * (aq.undulateFreq ?? 4.4) * (0.6 + this.speed * 0.55);
       const amp = (aq.undulateAmp ?? 0.038) * this.swimBlend * (0.45 + Math.min(1.2, this.speed) * 0.55);
       hipZ += Math.sin(undulatePhase - 0.9) * amp;
       waistZ += Math.sin(undulatePhase - 0.3) * amp * 0.7;
@@ -2108,9 +2142,8 @@ export class DataCharacterActor implements CharacterActor {
       z: hipZ - bend * 0.05,
     };
 
-    const wagFreq = this.petTimer > 0 || this.wagBoost > 0.45 ? 9.5 : 3.2;
     const wagAmp = (1 - this.napBlend * 0.9) * (0.05 + this.wagBoost * 0.24 + (this.petTimer > 0 ? 0.2 : 0));
-    const tailWag = Math.sin(this.time * wagFreq) * wagAmp - bend * 0.32;
+    const tailWag = Math.sin(this.tailWagPhase) * wagAmp - bend * 0.32;
     const tailSpec = this.resolveTailSpec();
     const tailPitch =
       (tailSpec?.basePitch ?? 0.06) +
@@ -2120,14 +2153,16 @@ export class DataCharacterActor implements CharacterActor {
     const tailCurl = lerp(1.0 + this.wagBoost * 0.04, tailSpec?.napCurl ?? 0.22, this.napBlend);
     const tailLift = clamp(
       (tailSpec?.baseLift ?? 0.85) +
-        this.wagBoost * 0.28 -
+        this.wagBoost * 0.22 -
+        this.runBlend * 0.48 -
+        this.stretchBlend * 0.28 -
         this.sitBlend * 0.72 -
         this.stalkBlend * 0.55 -
         this.napBlend * 0.8,
-      0.1,
-      1.15,
+      0.08,
+      1.12,
     );
-    const tailSway = Math.sin(this.time * (this.stalkBlend > 0.5 ? 6.5 : 2.1)) * (1 - this.napBlend * 0.85) * 0.065;
+    const tailSway = Math.sin(this.tailSwayPhase) * (1 - this.napBlend * 0.88) * 0.065;
 
     let frontRight: FrontLegPose | undefined;
     let frontLeft: FrontLegPose | undefined;
@@ -2448,6 +2483,7 @@ export class DataCharacterActor implements CharacterActor {
       breath,
       napBlend: this.napBlend,
       sitBlend: this.sitBlend,
+      runBlend: this.runBlend,
       altitudeY,
       bodyPitch: this.bodyPitch,
     };
@@ -2505,7 +2541,7 @@ export class DataCharacterActor implements CharacterActor {
 
     const shSpec = this.spec.bounds?.shadow;
     const shadowEnabled = shSpec ? shSpec.enabled !== false : true;
-    const isAquaticShadow = this.spec.locomotion === "swim" || (this.hasAquaticMode() && this.swimBlend > 0.5);
+    const isAquaticShadow = this.spec.locomotion === "swim" || (this.hasAquaticMode() && this.swimBlend > 0.45);
     renderSdfActorToGrid({
       volume: vol,
       style,
@@ -2524,13 +2560,15 @@ export class DataCharacterActor implements CharacterActor {
       writeCell: maskedWriteCell,
       shadow: shSpec
         ? {
-            enabled: shadowEnabled,
+            enabled: shadowEnabled && !isAquaticShadow,
             rxMin: shSpec.rxMin,
             rxHeadingSpan: shSpec.rxSpan,
             ryMin: shSpec.ryMin,
             ryHeadingSpan: shSpec.rySpan,
           }
-        : undefined,
+        : isAquaticShadow
+          ? { enabled: false }
+          : undefined,
     });
   }
 }

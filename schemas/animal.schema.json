@@ -145,7 +145,8 @@
             "segments": { "type": "integer", "minimum": 1, "maximum": 16, "default": 7 },
             "radiusStart": { "type": "number", "minimum": 0.005, "maximum": 0.25 },
             "radiusEnd": { "type": "number", "minimum": 0.003, "maximum": 0.25 },
-            "blendK": { "type": "number", "minimum": 0.005, "maximum": 0.25 }
+            "blendK": { "type": "number", "minimum": 0.005, "maximum": 0.25 },
+            "napFloorCurl": { "type": "boolean" }
           }
         }
       }

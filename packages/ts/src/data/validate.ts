@@ -276,6 +276,12 @@ export function validateAnimalSpec(raw: unknown): ValidationResult<AnimalSpecV1>
         const m = raw.materials.markings[i];
         if (!isPlainObject(m) || typeof m.material !== "string" || !slotNames.has(m.material)) {
           errors.push(`animal.materials.markings[${i}].material: references unknown slot`);
+        } else if (m.kind === "tail_segment") {
+          if (m.minT !== undefined) checkNum(m.minT, `animal.materials.markings[${i}].minT`, 0.0, 1.0, errors);
+          if (m.maxT !== undefined) checkNum(m.maxT, `animal.materials.markings[${i}].maxT`, 0.0, 1.0, errors);
+          if (m.surfaceMargin !== undefined) {
+            checkNum(m.surfaceMargin, `animal.materials.markings[${i}].surfaceMargin`, 0.005, 0.2, errors);
+          }
         }
       }
     }
